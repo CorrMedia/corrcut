@@ -26,7 +26,10 @@ class ApplicationShell:
         self._welcome.open_project_requested.connect(self._open_project_from_dialog)
         self._welcome.recent_project_requested.connect(self._open_recent_project)
 
-    def show(self) -> None:
+    def show(self, open_path: Path | None = None) -> None:
+        if open_path is not None:
+            self._open_recent_project(open_path)
+            return
         self._welcome.show()
 
     def _show_editor(self) -> None:
@@ -54,12 +57,12 @@ class ApplicationShell:
         self._editor.load_project_file(path)
 
 
-def run_application(paths: AppPaths | None = None) -> int:
+def run_application(paths: AppPaths | None = None, open_path: Path | None = None) -> int:
     locale.setlocale(locale.LC_NUMERIC, "C")
     app = QApplication(sys.argv)
     install_window_icons(app)
     install_square_menu_corners(app)
     install_pill_buttons(app)
     shell = ApplicationShell(paths or AppPaths.default())
-    shell.show()
+    shell.show(open_path)
     return app.exec()

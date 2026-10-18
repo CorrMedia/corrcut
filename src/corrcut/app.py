@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import sys
+from pathlib import Path
 
 from corrcut.config import APP_NAME, AppPaths
 from corrcut.engine.hidden_process import install_hidden_subprocess
@@ -14,12 +15,14 @@ from corrcut.ui.launcher import run_application
 logger = logging.getLogger(__name__)
 
 
-def run_app() -> int:
+def run_app(open_path: Path | None = None) -> int:
     install_hidden_subprocess()
     paths = AppPaths.default()
     paths.ensure_dirs()
     configure_logging(paths.log_dir)
     logger.info("Starting %s", APP_NAME)
+    if open_path is not None:
+        logger.info("Opening %s", open_path)
     from corrcut.io.filmstrip_cache import schedule_filmstrip_cache_prune
 
     schedule_filmstrip_cache_prune(paths.cache_dir)
@@ -38,4 +41,4 @@ def run_app() -> int:
             logger.info("libmpv ready for preview")
         else:
             logger.warning("libmpv not available; video preview disabled")
-    return run_application(paths)
+    return run_application(paths, open_path=open_path)

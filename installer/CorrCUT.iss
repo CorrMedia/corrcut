@@ -1,6 +1,6 @@
 ; Inno Setup script. scripts/build-windows-release.ps1 stages ..\dist\CorrCUT first.
 
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.1"
 #define SourceDir "..\dist\CorrCUT"
 
 [Setup]
@@ -21,6 +21,7 @@ UninstallDisplayIcon={app}\corrcut.ico
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=lowest
+ChangesAssociations=yes
 LicenseFile=..\LICENSE
 InfoBeforeFile=..\src\corrcut\resources\LIMITS.txt
 #ifndef Sign
@@ -42,6 +43,20 @@ Name: trustcert; Description: "Trust the CorrMedia certificate for this Windows 
 [Icons]
 Name: "{group}\CorrCUT"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m corrcut"; WorkingDir: "{app}"; IconFilename: "{app}\corrcut.ico"
 Name: "{autodesktop}\CorrCUT"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m corrcut"; WorkingDir: "{app}"; IconFilename: "{app}\corrcut.ico"
+
+[Registry]
+Root: HKA; Subkey: "Software\Classes\.corrcut"; ValueType: string; ValueName: ""; ValueData: "CorrCUT.Project"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\.corrcut\OpenWithProgids"; ValueType: string; ValueName: "CorrCUT.Project"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\CorrCUT.Project"; ValueType: string; ValueName: ""; ValueData: "CorrCUT Project"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\CorrCUT.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\corrcut.ico"
+Root: HKA; Subkey: "Software\Classes\CorrCUT.Project\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "CorrCUT"
+Root: HKA; Subkey: "Software\Classes\CorrCUT.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\python\pythonw.exe"" -m corrcut ""%1"""
+Root: HKA; Subkey: "Software\CorrCUT"; ValueType: none; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\CorrCUT\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "CorrCUT"
+Root: HKA; Subkey: "Software\CorrCUT\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "CorrCUT project"
+Root: HKA; Subkey: "Software\CorrCUT\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\corrcut.ico,0"
+Root: HKA; Subkey: "Software\CorrCUT\Capabilities\FileAssociations"; ValueType: string; ValueName: ".corrcut"; ValueData: "CorrCUT.Project"
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "CorrCUT"; ValueData: "Software\CorrCUT\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{sys}\certutil.exe"; Parameters: "-user -addstore Root ""{app}\corrcut-codesign.cer"""; Tasks: trustcert; StatusMsg: "Trusting the CorrMedia certificate..."; Flags: runhidden

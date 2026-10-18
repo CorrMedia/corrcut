@@ -421,6 +421,8 @@ setlocal
 set "ROOT=%~dp0"
 if "%~1"=="" (
   start "" "%ROOT%python\pythonw.exe" -m corrcut
+) else if /I "%~x1"==".corrcut" (
+  start "" "%ROOT%python\pythonw.exe" -m corrcut "%~1"
 ) else (
   "%ROOT%python\python.exe" -m corrcut %*
 )

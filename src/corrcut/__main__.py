@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "media_path",
         nargs="?",
-        help="If set with --probe, run ffprobe summary and exit",
+        help="Open this .corrcut project, or with --probe print stream info and exit",
     )
     parser.add_argument(
         "--probe",
@@ -58,9 +58,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--probe requires a media path")
         return _cmd_probe(Path(args.media_path))
 
+    open_path = Path(args.media_path) if args.media_path else None
     from corrcut.app import run_app
 
-    return run_app()
+    return run_app(open_path)
 
 
 if __name__ == "__main__":
