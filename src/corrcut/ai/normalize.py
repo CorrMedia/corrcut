@@ -22,21 +22,24 @@ def _collapse_repeated_letters(text: str) -> str:
     return re.sub(r"(.)\1{2,}", r"\1\1", text)
 
 
-# Sentence punctuation is stripped for display. Hyphens and apostrophes stay.
+# Sentence punctuation is stripped for display. Internal hyphens and apostrophes stay.
 _DISPLAY_PUNCT_KEEP = frozenset("-'’‘ʼ‐‑")
+_EDGE_HYPHENS = "-‐‑"
 
 
 def strip_display_punctuation(text: str) -> str:
     """Remove periods, commas, and other sentence punctuation.
 
-    Hyphens and apostrophes are part of the word (``well-known``, ``fuckin'``).
+    Hyphens and apostrophes inside a word stay (``well-known``, ``fuckin'``).
+    Hyphens at the start or end of the text are stripped (``-shit``, ``damn-``).
     """
     kept = [
         ch
         for ch in text
         if ch in _DISPLAY_PUNCT_KEEP or not unicodedata.category(ch).startswith("P")
     ]
-    return re.sub(r"\s+", " ", "".join(kept)).strip()
+    cleaned = re.sub(r"\s+", " ", "".join(kept)).strip()
+    return cleaned.strip(_EDGE_HYPHENS).strip()
 
 
 def normalize_token(text: str) -> str:

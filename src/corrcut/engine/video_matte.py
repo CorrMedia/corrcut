@@ -70,10 +70,10 @@ def scan_black_bars(
     if height < 4 or width < 4:
         return None
     thresh = max(1.0, min(255.0, float(limit)))
-    row_mean = gray.mean(axis=1)
-    col_mean = gray.mean(axis=0)
-    content_rows = np.flatnonzero(row_mean > thresh)
-    content_cols = np.flatnonzero(col_mean > thresh)
+    # Max, not mean: a dim scene row still has highlights. A real bar is
+    # uniformly under the limit, so one bright pixel keeps the row as picture.
+    content_rows = np.flatnonzero(gray.max(axis=1) > thresh)
+    content_cols = np.flatnonzero(gray.max(axis=0) > thresh)
     if content_rows.size == 0 or content_cols.size == 0:
         return None
     y0 = int(content_rows[0])
@@ -111,18 +111,29 @@ def choose_stable_crop(
     frame_w: int,
     frame_h: int,
 ) -> PixelCrop | None:
-    """Intersect sampled letterbox/pillarbox boxes (ignore tiny dark-scene blobs)."""
+    """Largest letterbox/pillarbox window across samples.
+
+    A full-frame sample means that frame has no bars, so the title is not
+    treated as letterboxed. Tiny dark blobs are ignored. Among real bar
+    samples, keep the largest content window so one dark frame cannot shrink
+    the picture.
+    """
     if not crops or frame_w <= 0 or frame_h <= 0:
         return None
-    bar_crops = [c for c in crops if _is_bar_like_crop(c, frame_w, frame_h)]
+    bar_crops: list[PixelCrop] = []
+    for crop in crops:
+        if crop.width >= frame_w * 0.98 and crop.height >= frame_h * 0.98:
+            return None
+        if _is_bar_like_crop(crop, frame_w, frame_h):
+            bar_crops.append(crop)
     if not bar_crops:
         return None
     # Map each crop into source pixel space if they were measured on a scaled frame
     # by treating them as already in the same coordinate system as frame_w/h.
-    x0 = max(c.x for c in bar_crops)
-    y0 = max(c.y for c in bar_crops)
-    x1 = min(c.x + c.width for c in bar_crops)
-    y1 = min(c.y + c.height for c in bar_crops)
+    x0 = min(c.x for c in bar_crops)
+    y0 = min(c.y for c in bar_crops)
+    x1 = max(c.x + c.width for c in bar_crops)
+    y1 = max(c.y + c.height for c in bar_crops)
     w = x1 - x0
     h = y1 - y0
     if w < 2 or h < 2:
@@ -267,6 +278,12 @@ def detect_video_matte(
         decoded_any = True
         crop = scan_black_bars(gray, limit=limit)
         if crop is None:
+            # A black frame (fade) is not evidence of full-bleed picture.
+            # A frame whose brightest pixel clears the limit and still has no
+            # bar crop is full-frame content.
+            if gray.size == 0 or float(gray.max()) <= float(limit):
+                continue
+            source_crops.append(PixelCrop(width=frame_w, height=frame_h, x=0, y=0))
             continue
         source_crops.append(
             _scale_crop_to_source(

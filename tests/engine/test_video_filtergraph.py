@@ -5,6 +5,8 @@ from __future__ import annotations
 from fractions import Fraction
 from pathlib import Path
 
+import pytest
+
 from corrcut.domain.dialogue_target import DialogueTargetStrategy
 from corrcut.domain.operation import ITEM_LEVEL_STREAM_INDEX, Operation, OperationType
 from corrcut.domain.project import Project, SourceFileRecord, TrackRecord
@@ -315,7 +317,7 @@ def test_zoom_compiles_punch_in_full_frame_overlay() -> None:
 
 
 def test_playback_lavfi_uses_project_matte_for_zoom() -> None:
-    """Preserve-letterbox zoom keeps full-frame punch-in and paints bars back."""
+    """Preserve-letterbox zoom scales the viewport into the picture window."""
     from corrcut.domain.video_matte import VideoMatteCache
 
     zoom = Operation.create(
@@ -337,9 +339,10 @@ def test_playback_lavfi_uses_project_matte_for_zoom() -> None:
     lavfi = compile_playback_lavfi(project, edits_enabled=True)
     assert lavfi is not None
     assert "overlay=0:0:enable=" in lavfi
-    assert "scale=" in lavfi
-    assert "drawbox=0:0:iw:135:black:t=fill" in lavfi
-    assert "drawbox=0:945:iw:ih:black:t=fill" in lavfi
+    assert "scale=1920:810" in lavfi
+    assert "overlay=x=0:y=135" in lavfi
+    assert "drawbox=0:0:iw:135" not in lavfi
+    assert "drawbox=0:945" not in lavfi
 
 
 def test_zoom_preserve_letterbox_crops_matte_then_overlays() -> None:
@@ -361,9 +364,11 @@ def test_zoom_preserve_letterbox_crops_matte_then_overlays() -> None:
     )
     assert compiled is not None
     graph = compiled.filter_complex
-    assert "scale=" in graph
-    assert "drawbox=0:0:iw:135:black:t=fill" in graph
-    assert "drawbox=0:945:iw:ih:black:t=fill" in graph
+    assert "scale=1920:810" in graph
+    assert "overlay=x=0:y=135" in graph
+    assert "drawbox=0:0:iw:ih:black:t=fill" in graph
+    assert "drawbox=0:0:iw:135" not in graph
+    assert "drawbox=0:945" not in graph
     assert "overlay=0:0:enable='between(t,2,5)'" in graph
     assert "pad=" not in graph
 
@@ -405,6 +410,34 @@ def test_zoom_preserve_off_keeps_full_frame_scale() -> None:
     graph = compiled.filter_complex
     assert "overlay=0:0:enable='between(t,2,5)'" in graph
     assert "floor(ih*0.125)" not in graph
+
+
+def test_zoom_with_matte_locks_box_to_matte_aspect() -> None:
+    from corrcut.engine.video_filtergraph import VideoCompileOptions
+
+    op = Operation.create(
+        OperationType.ZOOM,
+        ITEM_LEVEL_STREAM_INDEX,
+        [],
+        TimePoint(Fraction(2)),
+        TimePoint(Fraction(5)),
+        params={"box": {"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.5}},
+    )
+    matte = {"x": 0.0, "y": 0.125, "width": 1.0, "height": 0.75}
+    boxes = _box_xywh(
+        op,
+        opts=VideoCompileOptions(
+            preserve_letterbox=True,
+            matte=matte,
+            frame_width=1920,
+            frame_height=1080,
+        ),
+    )
+    assert boxes is not None
+    start, _end = boxes
+    assert start["width"] / start["height"] == pytest.approx(matte["width"] / matte["height"])
+    assert start["y"] >= matte["y"] - 1e-9
+    assert start["y"] + start["height"] <= matte["y"] + matte["height"] + 1e-9
 
 
 def test_zoom_non_square_box_locks_source_aspect() -> None:

@@ -143,6 +143,7 @@ class EditorUndoMixin:
             return
         self._project.operations = [o for o in self._project.operations if o.id != op_id]
         self._refresh_operations_panel()
+        self._sync_region_clipboard_actions()
 
     def _reselect_operation(self, op_id: str) -> None:
         op = self._find_operation(op_id)
@@ -154,6 +155,7 @@ class EditorUndoMixin:
         self._sync_beep_tone_for_selection()
         self._sync_video_region_overlay(op)
         self._sync_type_tool_strip(op.type)
+        self._sync_region_clipboard_actions()
 
     # -- suggestion-affecting edits (touch ops + suggestions) ------------------
 

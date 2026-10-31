@@ -13,7 +13,7 @@ TRIVIAL_MATTE_COVERAGE = 0.98
 BAR_FULL_AXIS = 0.92
 BAR_MIN_CONTENT_AXIS = 0.40
 # Bump when the detection algorithm changes so stale caches re-run.
-MATTE_DETECTOR = "gray_scan_v3"
+MATTE_DETECTOR = "gray_scan_v4"
 
 
 @dataclass

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
@@ -19,6 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from corrcut.ai.caption_category import guess_category_from_cues
+from corrcut.ai.swear_lexicon import SwearLexicon
 from corrcut.domain.audio_language import edit_language_label
 from corrcut.domain.channel_layout import channels_for_layout
 from corrcut.domain.channel_scope import (
@@ -37,6 +41,7 @@ from corrcut.domain.operation import (
     is_audio_operation,
     normalize_operation_type,
 )
+from corrcut.domain.subtitle_cue import SubtitleCue
 from corrcut.ui.beep_tone_combo import populate_beep_tone_combo
 from corrcut.ui.category_chips import CategoryChipsPicker
 from corrcut.ui.channel_room import ChannelRoomWidget, ChannelSpeakerHandle
@@ -44,13 +49,16 @@ from corrcut.ui.operations_list import (
     OperationsListView,
     populate_operation_type_combo,
 )
-from corrcut.ui.table_helpers import timed_item_for_playhead
+from corrcut.ui.table_helpers import timed_item_at_seconds
 from corrcut.ui.theme import apply_muted_text
 from corrcut.ui.toggle_switch import ToggleSwitch
 
 _INSPECTOR_MIN_WIDTH = 240
 _LIST_MIN_WIDTH = 200
 _FIELD_HEIGHT = 30
+# Preview often reports the previous frame, or the edit you just left, before
+# the seek to a clicked row lands. Hold that row across the echo.
+_SELECTION_HOLD_S = 0.75
 
 
 def populate_severity_combo(combo: QComboBox, value: int | None) -> None:
@@ -245,6 +253,7 @@ class OperationsPanel(QWidget):
         self._enabled_check.toggled.connect(self._emit_enabled_changed)
         self._type_combo.currentIndexChanged.connect(self._emit_type_changed)
         self._categories.categories_changed.connect(self._emit_meta_changed)
+        self._categories.guess_dismissed.connect(self._on_category_guess_dismissed)
         self._description_edit.editingFinished.connect(self._emit_meta_changed)
         self._severity_combo.currentIndexChanged.connect(self._emit_meta_changed)
         self._beep_combo.currentIndexChanged.connect(self._emit_param_fields)
@@ -267,7 +276,12 @@ class OperationsPanel(QWidget):
         self._loading_editor = False
         self._block_selection_signal = False
         self._syncing_playhead = False
+        self._selection_hold_until = 0.0
         self._categories.set_audio_filter(True)
+        self._subtitle_cues: list[SubtitleCue] = []
+        self._cue_language: str | None = None
+        self._lexicon: SwearLexicon | None = None
+        self._dismissed_guesses: set[str] = set()
 
     def _rebuild_channel_checks(self, names: list[str]) -> None:
         if names == list(self._channel_checks):
@@ -283,7 +297,11 @@ class OperationsPanel(QWidget):
         channel_layout: str | None = None,
         channels: int = 0,
         track_languages: dict[int, tuple[str, bool]] | None = None,
+        subtitle_cues: list[SubtitleCue] | None = None,
+        cue_language: str | None = None,
     ) -> None:
+        if subtitle_cues is not None:
+            self._store_subtitle_cues(subtitle_cues, language=cue_language)
         self._track_languages = dict(track_languages or {})
         per_channel = strategy == DialogueTargetStrategy.CENTER_CHANNEL
         self._per_channel_editing = per_channel
@@ -323,13 +341,21 @@ class OperationsPanel(QWidget):
     def _row_for_op_id(self, op_id: str) -> int:
         return self._list.row_for_id(op_id)
 
-    def follow_playhead(self, seconds: float) -> None:
-        """Select the censor region at ``seconds`` without seeking the timeline."""
+    def follow_playhead(self, seconds: float, *, from_preview: bool = False) -> None:
+        """Select the censor region at ``seconds`` without seeking the timeline.
+
+        A gap after an edit is empty. Subtitle linger must not claim it, or a
+        click on the next edit — often only a fraction of a second later — snaps
+        back. A preview sample from before that click is ignored while the
+        selection hold is active.
+        """
         operations = sorted(
             self._ops_by_id.values(),
             key=lambda op: op.time_range.start.seconds,
         )
         if not operations:
+            return
+        if from_preview and self._preview_hold_blocks(seconds):
             return
 
         def _covers(op: Operation) -> bool:
@@ -343,7 +369,7 @@ class OperationsPanel(QWidget):
             if current is not None and _covers(current):
                 op = current
         if op is None:
-            op = timed_item_for_playhead(
+            op = timed_item_at_seconds(
                 operations,
                 seconds,
                 start_seconds=lambda item: float(item.time_range.start.seconds),
@@ -366,6 +392,27 @@ class OperationsPanel(QWidget):
         finally:
             self._block_selection_signal = False
             self._syncing_playhead = False
+
+    def _arm_selection_hold(self) -> None:
+        self._selection_hold_until = time.monotonic() + _SELECTION_HOLD_S
+
+    def _preview_hold_blocks(self, seconds: float) -> bool:
+        """Keep a row the user just clicked while the clock is still behind it."""
+        if time.monotonic() >= self._selection_hold_until:
+            return False
+        current = self._ops_by_id.get(self._current_id) if self._current_id else None
+        if current is None:
+            return False
+        start = float(current.time_range.start.seconds)
+        end = float(current.time_range.end.seconds)
+        if seconds >= end:
+            self._selection_hold_until = 0.0
+            return False
+        return seconds < start
+
+    def preview_sample_behind_selection(self, seconds: float) -> bool:
+        """True when a preview tick is still before the edit the user just clicked."""
+        return self._preview_hold_blocks(seconds)
 
     def select_operation(self, op_id: str, *, emit_selection_changed: bool = True) -> None:
         self._block_selection_signal = not emit_selection_changed
@@ -395,6 +442,7 @@ class OperationsPanel(QWidget):
             self._current_op_type = op.type
             self.update_operation_editor(op)
         if not self._block_selection_signal and not self._syncing_playhead:
+            self._arm_selection_hold()
             self.selection_changed.emit(op_id)
 
     def _on_list_reclicked(self, op_id: str) -> None:
@@ -405,6 +453,7 @@ class OperationsPanel(QWidget):
         if op is not None:
             self._current_op_type = op.type
             self.update_operation_editor(op)
+        self._arm_selection_hold()
         self.selection_changed.emit(op_id)
 
     def _sync_language_label(self, op: Operation) -> None:
@@ -470,6 +519,7 @@ class OperationsPanel(QWidget):
             self._type_combo.setCurrentIndex(max(0, index))
             self._categories.set_audio_filter(is_audio_operation(op.type))
             self._categories.set_categories(resolve_categories(op.categories))
+            self._sync_category_guess(op)
             self._description_edit.setText(op.description or "")
             populate_severity_combo(self._severity_combo, op.severity)
             params = op.params
@@ -504,6 +554,7 @@ class OperationsPanel(QWidget):
         op_type = normalize_operation_type(str(self._type_combo.currentData()))
         self._current_op_type = op_type
         self._categories.set_audio_filter(is_audio_operation(op_type))
+        self._sync_category_guess(op, op_type=op_type)
         self.censor_params_changed.emit(op.id, op_type, op.censor_params())
 
     def current_operation_id(self) -> str | None:
@@ -549,12 +600,66 @@ class OperationsPanel(QWidget):
             cat_ids = [OTHER_ID]
             self._categories.set_categories(cat_ids)
         op.categories = resolve_categories(cat_ids)
+        self._sync_category_guess(op)
         text = self._description_edit.text().strip()
         op.description = text or None
         raw = self._severity_combo.currentData()
         op.severity = int(raw) if raw is not None else None
         self._list.refresh_operation(op)
         self.operation_meta_changed.emit(self._current_id)
+
+    def set_subtitle_cues(
+        self,
+        cues: list[SubtitleCue],
+        *,
+        language: str | None = None,
+    ) -> None:
+        """Original caption cues used to guess a category for the open edit."""
+        self._store_subtitle_cues(cues, language=language)
+        if self._loading_editor or self._current_id is None:
+            return
+        op = self._ops_by_id.get(self._current_id)
+        if op is not None:
+            self._sync_category_guess(op, op_type=self._current_op_type)
+
+    def _store_subtitle_cues(self, cues: list[SubtitleCue], *, language: str | None) -> None:
+        self._subtitle_cues = list(cues)
+        if language != self._cue_language:
+            self._lexicon = None
+            self._cue_language = language
+
+    def _swear_lexicon(self) -> SwearLexicon:
+        if self._lexicon is None:
+            self._lexicon = SwearLexicon.build(track_language=self._cue_language)
+        return self._lexicon
+
+    def _on_category_guess_dismissed(self) -> None:
+        if self._current_id is not None:
+            self._dismissed_guesses.add(self._current_id)
+
+    def _sync_category_guess(
+        self,
+        op: Operation,
+        *,
+        op_type: OperationType | None = None,
+    ) -> None:
+        """Show a caption-based guess while this edit is still tagged other."""
+        kind = op_type or op.type
+        guess: str | None = None
+        if (
+            self._categories.selected_ids() == [OTHER_ID]
+            and op.id not in self._dismissed_guesses
+            and self._subtitle_cues
+        ):
+            guess = guess_category_from_cues(
+                self._subtitle_cues,
+                start_s=float(op.time_range.start.seconds),
+                end_s=float(op.time_range.end.seconds),
+                audio=is_audio_operation(kind),
+                lexicon=self._swear_lexicon(),
+                track_language=self._cue_language,
+            )
+        self._categories.set_category_guess(guess)
 
     def _emit_param_fields(self, *_args: object) -> None:
         if self._loading_editor or self._current_id is None:

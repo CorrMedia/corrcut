@@ -5,7 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
-from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent, QKeyEvent
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QKeyEvent,
+    QWindow,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -146,6 +153,7 @@ class EditorWindow(
         self._scene_cuts_waiting_for_waveform = False
         self._preview_sync_suppressed = 0
         self._spatial_selection = "region"
+        self._copied_region = None
         self._shuttle_k_held = False
         self._closing_application = False
         self._quit_in_progress = False
@@ -336,6 +344,7 @@ class EditorWindow(
         self._timeline.flag_delete_requested.connect(self._delete_flag)
         self._timeline.flag_moved.connect(self._on_flag_moved)
         self._timeline.flag_context_menu_requested.connect(self._on_flag_context_menu)
+        self._timeline.operation_context_menu_requested.connect(self._on_region_context_menu)
         self._preview_panel.flag_requested.connect(self._drop_flag)
         self._preview_panel.open_media_requested.connect(self._open_media)
         self._preview_panel.open_project_requested.connect(self._open_project)
@@ -495,7 +504,7 @@ class EditorWindow(
             self._timeline.sync_suggestions([])
             self._timeline.sync_flags([], {})
             self._stream_inspector.load_project(Project())
-            self._operations_panel.load_operations([])
+            self._operations_panel.load_operations([], subtitle_cues=[])
             self._preview_panel.set_project(None)
             self._suggestions_panel.load_suggestions([])
             self._suggestions_panel.set_busy(False)
@@ -512,6 +521,7 @@ class EditorWindow(
             finally:
                 self._preview_sync_suppressed -= 1
         self._sync_timeline_tools()
+        self._sync_region_clipboard_actions()
         self._sync_audio_track_button()
         self._sync_relink_action()
         self._sync_preserve_letterbox_action()
@@ -644,7 +654,7 @@ class EditorWindow(
             QEvent.Type.Drop,
         ):
             return False
-        if not isinstance(watched, QWidget) or watched.window() is not self:
+        if not self._drop_target_in_editor(watched):
             return False
         if not self._can_open_dropped_file():
             return False
@@ -659,6 +669,35 @@ class EditorWindow(
         if event.type() == QEvent.Type.Drop:
             self._open_dropped_file(path)
         return True
+
+    def _drop_target_in_editor(self, watched: object) -> bool:
+        """True when a drag landed on this window or a preview overlay it owns.
+
+        Caption and region overlays are top-level tool windows parented to the
+        preview. The mpv video child is a native ``QWindow`` under this frame.
+        Both sit over the empty preview after playback, and ``window()`` is not
+        the editor, so a plain window check drops the file on the floor.
+        """
+        if isinstance(watched, QWidget):
+            if watched.window() is self:
+                return True
+            window = watched.window()
+            if not (window.windowFlags() & Qt.WindowType.Tool):
+                return False
+            parent = window.parentWidget()
+            while parent is not None:
+                if parent is self:
+                    return True
+                parent = parent.parentWidget()
+            return False
+        if isinstance(watched, QWindow):
+            top = self.windowHandle()
+            window: QWindow | None = watched
+            while window is not None:
+                if top is not None and window is top:
+                    return True
+                window = window.parent()
+        return False
 
     def _handle_shuttle_key(self, event: QEvent) -> bool:
         """JKL shuttle. K is held for slow motion; text fields keep the letters."""
@@ -820,12 +859,14 @@ class EditorWindow(
             shown = self._preview_panel.exact_seek_target()
             if shown is None:
                 shown = seconds
+            if self._operations_panel.preview_sample_behind_selection(shown):
+                return
             self._timeline_panel.sync_playhead_display(
                 shown,
                 auto_scroll=self._preview_playing,
             )
             self._follow_spatial_overlay(shown)
-            self._sync_dock_tables_to_playhead(shown)
+            self._sync_dock_tables_to_playhead(shown, from_preview=True)
         finally:
             self._playhead_sync_from_preview = False
 

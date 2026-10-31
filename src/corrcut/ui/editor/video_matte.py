@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from corrcut.domain.operation import OperationType
-from corrcut.domain.video_matte import MATTE_DETECTOR, VideoMatteCache
+from corrcut.domain.video_matte import MATTE_DETECTOR, VideoMatteCache, is_plausible_bar_matte
 from corrcut.engine.filmstrip import probe_has_video
 from corrcut.engine.video_matte import DEFAULT_CROPDETECT_LIMIT, detect_video_matte
 
@@ -13,6 +13,18 @@ logger = logging.getLogger(__name__)
 
 
 class EditorVideoMatteMixin:
+    def _active_zoom_matte(self) -> dict[str, float] | None:
+        """Picture window for zoom authoring, or None when zoom fills the frame."""
+        if self._project is None or not self._project.preserve_letterbox_on_zoom:
+            return None
+        cache = self._project.video_matte
+        if cache is None or cache.is_trivial():
+            return None
+        box = cache.as_box()
+        if not is_plausible_bar_matte(box):
+            return None
+        return box
+
     def _project_has_zoom_ops(self) -> bool:
         if self._project is None:
             return False

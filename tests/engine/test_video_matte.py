@@ -28,7 +28,27 @@ def test_scan_black_bars_full_frame_returns_none() -> None:
     assert scan_black_bars(frame, limit=24) is None
 
 
-def test_choose_stable_crop_intersects_samples() -> None:
+def test_scan_black_bars_uses_brightest_pixel_not_mean() -> None:
+    """A dim row is picture when any pixel clears the limit. Real bars stay uniform black."""
+    frame = np.full((108, 192), 8, dtype=np.uint8)
+    frame[:, 0] = 220
+    frame[:, 191] = 220
+    assert scan_black_bars(frame, limit=24) is None
+
+    letterboxed = np.full((108, 192), 8, dtype=np.uint8)
+    letterboxed[:14, :] = 0
+    letterboxed[94:, :] = 0
+    letterboxed[14:94, 0] = 220
+    letterboxed[14:94, 191] = 220
+    crop = scan_black_bars(letterboxed, limit=24)
+    assert crop is not None
+    assert crop.y == 14
+    assert crop.height == 80
+    assert crop.x == 0
+    assert crop.width == 192
+
+
+def test_choose_stable_crop_uses_largest_content_window() -> None:
     crops = [
         PixelCrop(1920, 800, 0, 140),
         PixelCrop(1920, 820, 0, 130),
@@ -37,12 +57,20 @@ def test_choose_stable_crop_intersects_samples() -> None:
     chosen = choose_stable_crop(crops, frame_w=1920, frame_h=1080)
     assert chosen is not None
     assert chosen.x == 0
-    assert chosen.y == 144  # snapped even from intersect y0=145
+    assert chosen.y == 130
     assert chosen.width == 1920
-    assert chosen.height == 790
+    assert chosen.height == 820
     box = chosen.as_normalized(1920, 1080)
     assert box["width"] == 1.0
-    assert abs(box["y"] - 144 / 1080) < 1e-9
+    assert abs(box["y"] - 130 / 1080) < 1e-9
+
+
+def test_choose_stable_crop_full_frame_sample_cancels_bars() -> None:
+    crops = [
+        PixelCrop(1920, 810, 0, 135),
+        PixelCrop(1920, 1080, 0, 0),
+    ]
+    assert choose_stable_crop(crops, frame_w=1920, frame_h=1080) is None
 
 
 def test_choose_stable_crop_ignores_tiny_dark_scene_blob() -> None:

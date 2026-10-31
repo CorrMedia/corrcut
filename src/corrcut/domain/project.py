@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -131,6 +132,8 @@ class Project:
     source: SourceFileRecord | None = None
     tracks: list[TrackRecord] = field(default_factory=list)
     operations: list[Operation] = field(default_factory=list)
+    # Rows this version cannot parse. Written back into operations on save.
+    unrecognized_operations: list[object] = field(default_factory=list)
     timeline_flags: list[TimelineFlag] = field(default_factory=list)
     exports: list[ExportRecord] = field(default_factory=list)
     ai_suggestions: list[AiSuggestion] = field(default_factory=list)
@@ -363,7 +366,8 @@ class Project:
             "project_version": self.project_version,
             "source_files": [self.source.to_json()] if self.source else [],
             "tracks": [t.to_json() for t in self.tracks],
-            "operations": [o.to_json() for o in self.operations],
+            "operations": [o.to_json() for o in self.operations]
+            + list(self.unrecognized_operations),
             "timeline_flags": [f.to_json() for f in self.timeline_flags],
             "exports": [e.to_json() for e in self.exports],
             "ai_suggestions": [s.to_json() for s in self.ai_suggestions],
@@ -394,7 +398,7 @@ class Project:
         sources = data.get("source_files", [])
         source = SourceFileRecord.from_json(sources[0]) if sources else None
         tracks = [TrackRecord.from_json(t) for t in data.get("tracks", [])]
-        operations = [Operation.from_json(o) for o in data.get("operations", [])]
+        operations, unrecognized_operations = _split_operations(data.get("operations", []))
         timeline_flags: list[TimelineFlag] = []
         for row in data.get("timeline_flags", []) or []:
             if isinstance(row, dict):
@@ -454,6 +458,7 @@ class Project:
             source=source,
             tracks=tracks,
             operations=operations,
+            unrecognized_operations=unrecognized_operations,
             timeline_flags=timeline_flags,
             exports=exports,
             ai_suggestions=ai_suggestions,
@@ -476,6 +481,51 @@ class Project:
         if project.active_subtitle_source is None and project.subtitle_cue_sets:
             ensure_active_source(project)
         return project
+
+    def unsupported_edits_message(self) -> str | None:
+        """Notice for edits kept in the file but not shown on the timeline."""
+        rows = self.unrecognized_operations
+        if not rows:
+            return None
+        labels: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            label = "unknown"
+            if isinstance(row, dict):
+                raw_type = row.get("type")
+                if raw_type is not None and str(raw_type).strip():
+                    label = str(raw_type).strip()
+            if label not in seen:
+                seen.add(label)
+                labels.append(label)
+        count = len(rows)
+        if count == 1:
+            return (
+                f"This project has 1 edit of type {labels[0]} that this version cannot edit. "
+                "It was left in the file."
+            )
+        shown = ", ".join(labels)
+        return (
+            f"This project has {count} edits ({shown}) that this version cannot edit. "
+            "They were left in the file."
+        )
+
+
+def _split_operations(raw: object) -> tuple[list[Operation], list[object]]:
+    """Keep rows this version cannot parse so a later save does not delete them."""
+    if not isinstance(raw, list):
+        return [], []
+    operations: list[Operation] = []
+    unrecognized: list[object] = []
+    for row in raw:
+        if not isinstance(row, dict):
+            unrecognized.append(copy.deepcopy(row))
+            continue
+        try:
+            operations.append(Operation.from_json(row))
+        except (TypeError, ValueError, KeyError):
+            unrecognized.append(copy.deepcopy(row))
+    return operations, unrecognized
 
 
 def _title_surround_hint(track: TrackRecord) -> int:

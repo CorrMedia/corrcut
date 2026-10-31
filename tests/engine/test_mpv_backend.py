@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,6 +32,7 @@ class _FakeMpv:
         self.volume = 100
         self.mute = False
         self.lavfi_complex = ""
+        self.audio_device = "auto"
 
     def __setattr__(self, name: str, value: Any) -> None:
         object.__setattr__(self, name, value)
@@ -176,3 +178,27 @@ def test_set_muted_toggles_mpv_mute(backend: MpvPlayerBackend) -> None:
     assert backend.is_muted() is True
     assert backend.set_muted(False) is True
     assert backend.is_muted() is False
+
+
+def test_load_restores_selected_audio_output_device(backend: MpvPlayerBackend) -> None:
+    assert backend.set_audio_device("wasapi/speakers") is True
+
+    def command_async(*_args: object) -> None:
+        backend._mpv.audio_device = "auto"  # type: ignore[union-attr]
+
+    backend._mpv.command_async = command_async  # type: ignore[method-assign, union-attr]
+    backend.load(Path("movie.mkv"))
+    assert backend._mpv.audio_device == "wasapi/speakers"  # type: ignore[union-attr]
+
+
+def test_lavfi_rebuild_restores_selected_audio_output_device(backend: MpvPlayerBackend) -> None:
+    class _ResetOnLavfi(_FakeMpv):
+        def __setattr__(self, name: str, value: Any) -> None:
+            object.__setattr__(self, name, value)
+            if name == "lavfi_complex":
+                object.__setattr__(self, "audio_device", "auto")
+
+    backend._mpv = _ResetOnLavfi()
+    assert backend.set_audio_device("wasapi/speakers") is True
+    backend.set_lavfi_complex("anull")
+    assert backend._mpv.audio_device == "wasapi/speakers"

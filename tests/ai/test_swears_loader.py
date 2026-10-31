@@ -42,6 +42,13 @@ def test_expansion_shitting_maps_to_shit() -> None:
     assert match.term == "shit"
 
 
+def test_expansion_shittin_maps_to_shit() -> None:
+    lex = ProfanityLexicon.from_swears_dir(repo_swears_dir())
+    match = lex.match("shittin")
+    assert match is not None
+    assert match.term == "shit"
+
+
 def test_expansion_bitching_maps_to_bitch() -> None:
     lex = ProfanityLexicon.from_swears_dir(repo_swears_dir())
     match = lex.match("bitching")

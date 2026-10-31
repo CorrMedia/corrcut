@@ -17,6 +17,7 @@ from corrcut.ai.normalize import strip_display_punctuation
 from corrcut.domain.ai_suggestion import AiSuggestion
 from corrcut.domain.corr_categories import censored_profanity_text
 from corrcut.ui.timeline.region_geometry import MIN_REGION_DURATION_S
+from corrcut.ui.timeline.region_stack import StackSlice
 from corrcut.ui.timeline.timeline_lanes import TimelineLane, lane_rect
 
 _HEADER_HEIGHT = 16.0
@@ -65,6 +66,7 @@ class SuggestionPlaceholderItem(QGraphicsRectItem):
         self._duration_s = max(0.001, duration_s)
         self._start_s = start_s
         self._end_s = end_s
+        self._stack_slices: tuple[StackSlice, ...] = ()
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
         self.setFlag(QGraphicsRectItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setZValue(0)
@@ -74,6 +76,20 @@ class SuggestionPlaceholderItem(QGraphicsRectItem):
 
     def label(self) -> str:
         return self._label
+
+    def start_seconds(self) -> float:
+        return self._start_s
+
+    def end_seconds(self) -> float:
+        return self._end_s
+
+    def set_stack_slices(self, slices: tuple[StackSlice, ...] | list[StackSlice]) -> None:
+        """Visible band from the timeline stack layout. Empty uses the full audio lane."""
+        new = tuple(slices)
+        if new == self._stack_slices:
+            return
+        self._stack_slices = new
+        self._update_geometry()
 
     def set_label(self, label: str) -> None:
         if label == self._label:
@@ -131,17 +147,34 @@ class SuggestionPlaceholderItem(QGraphicsRectItem):
         self.setToolTip(f"{self._label}\nEnter accepts · Delete rejects")
 
     def _update_geometry(self) -> None:
-        new_rect = lane_rect(
-            TimelineLane.AUDIO,
-            self._start_s,
-            self._end_s,
-            self._pps,
-            self._scroll_x,
-            lane_height=self._track_height,
-        )
+        new_rect = self._stacked_rect()
+        if new_rect is None:
+            new_rect = lane_rect(
+                TimelineLane.AUDIO,
+                self._start_s,
+                self._end_s,
+                self._pps,
+                self._scroll_x,
+                lane_height=self._track_height,
+            )
         if self.rect() == new_rect:
             return
         self.setRect(new_rect)
+
+    def _stacked_rect(self) -> QRectF | None:
+        if not self._stack_slices:
+            return None
+        rects: list[QRectF] = []
+        for sl in self._stack_slices:
+            lo = min(sl.start_s, sl.end_s)
+            hi = max(sl.start_s, sl.end_s)
+            x = lo * self._pps - self._scroll_x
+            width = max(self.MIN_WIDTH * self._pps, (hi - lo) * self._pps)
+            rects.append(QRectF(x, sl.top, width, max(1.0, sl.bottom - sl.top)))
+        new_rect = rects[0]
+        for piece in rects[1:]:
+            new_rect = new_rect.united(piece)
+        return new_rect
 
     def _header_height(self, rect_height: float) -> float:
         return min(self.HEADER_HEIGHT, rect_height, max(10.0, rect_height * 0.28))

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from corrcut.ai.detect import _find_phrase_hits
+from corrcut.ai.lexicon import LexiconMatch
 from corrcut.ai.normalize import normalize_token
 from corrcut.ai.swear_lexicon import SwearLexicon
 from corrcut.ai.transcript import TranscriptWord
@@ -84,6 +86,65 @@ def censor_text(
     if cursor < len(text):
         parts.append(text[cursor:])
     return "".join(parts)
+
+
+@dataclass(frozen=True)
+class TextProfanityHit:
+    """Strongest lexicon hit in a caption line."""
+
+    matched_term: str
+    matched_word: str
+    category: str
+
+
+def best_profanity_hit(
+    text: str,
+    *,
+    lexicon: SwearLexicon | None = None,
+    track_language: str | None = None,
+) -> TextProfanityHit | None:
+    """Return the phrase hit in *text*, or else the strongest single word.
+
+    A longer phrase wins over a shorter one. Among words, a higher lexicon
+    strength wins, then a longer token, then the earlier token.
+    """
+    if not text.strip():
+        return None
+
+    swear_lexicon = lexicon or SwearLexicon.build(track_language=track_language)
+    spans = _token_spans(text)
+    if not spans:
+        return None
+
+    tokens = [span[2] for span in spans]
+    word_norms = [normalize_token(token) for token in tokens]
+    pseudo = _pseudo_words(tokens)
+    phrase_hits, consumed = _find_phrase_hits(pseudo, word_norms, swear_lexicon.phrases)
+    if phrase_hits:
+        mute_start, mute_end, pattern, _prob = max(
+            phrase_hits,
+            key=lambda hit: (hit[1] - hit[0], -hit[0]),
+        )
+        spoken = " ".join(tokens[mute_start : mute_end + 1])
+        return TextProfanityHit(pattern.canonical, spoken, pattern.category)
+
+    best_rank: tuple[float, int, int] | None = None
+    best_match: LexiconMatch | None = None
+    best_token = ""
+    for index, token in enumerate(tokens):
+        if index in consumed:
+            continue
+        match = swear_lexicon.words.match(token, word_norms=word_norms, word_index=index)
+        if match is None:
+            continue
+        rank = (match.strength, len(token), -index)
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            best_match = match
+            best_token = token
+    if best_match is None:
+        return None
+    return TextProfanityHit(best_match.term, best_token, best_match.category)
 
 
 def contains_profanity(

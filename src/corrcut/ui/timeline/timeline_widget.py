@@ -26,6 +26,7 @@ from corrcut.ui.timeline.filmstrip_item import VideoFilmstripItem
 from corrcut.ui.timeline.flag_marker_item import FlagMarkerItem
 from corrcut.ui.timeline.region_geometry import MIN_REGION_DURATION_S, nudge_range
 from corrcut.ui.timeline.region_item import RegionItem, region_color
+from corrcut.ui.timeline.region_stack import StackRegion, layout_region_stacks
 from corrcut.ui.timeline.suggestion_placeholder_item import (
     SuggestionPlaceholderItem,
     suggestion_edit_label,
@@ -178,6 +179,7 @@ class TimelineWidget(QGraphicsView):
     suggestion_accept_requested = Signal(str)
     suggestion_reject_requested = Signal(str)
     flag_context_menu_requested = Signal(str, object)
+    operation_context_menu_requested = Signal(str, object)
     # Empty timeline: duration was resized to the visible width.
     placeholder_span_changed = Signal(float)
     # Scrollbar / navigator panning settled — deferred progressive peak paint.
@@ -348,6 +350,7 @@ class TimelineWidget(QGraphicsView):
         self._waveform.set_lane_height(height)
         for region in self._regions.values():
             region.set_lane_height(height)
+        self._relayout_region_stacks()
         for placeholder in self._suggestion_placeholders.values():
             placeholder.set_lane_height(height)
         return True
@@ -1175,6 +1178,7 @@ class TimelineWidget(QGraphicsView):
             return
         item.set_op_type(op_type)
         item.set_censor_params(params)
+        self._relayout_region_stacks()
 
     def clear_operation_selection(self) -> bool:
         """Deselect all regions. Returns True if a region was selected."""
@@ -1234,6 +1238,7 @@ class TimelineWidget(QGraphicsView):
                 item = self._regions[op.id]
                 item.set_op_type(op.type)
                 item.set_censor_params(op.censor_params())
+                item.set_filter_context(op.categories, op.description)
                 item.set_time_range(start_s, end_s)
                 item.set_edit_enabled(op.enabled)
                 item.set_playback_included(self._playback_includes(op))
@@ -1258,6 +1263,7 @@ class TimelineWidget(QGraphicsView):
                 )
                 self._scene.addItem(item)
                 self._regions[op.id] = item
+                item.set_filter_context(op.categories, op.description)
                 item.set_edit_enabled(op.enabled)
                 item.set_playback_included(self._playback_includes(op))
                 item.set_playhead_seconds(self._playhead_s)
@@ -1268,6 +1274,39 @@ class TimelineWidget(QGraphicsView):
                 item.set_pose_markers([kf.seconds for kf in spatial_keyframes(op)])
             else:
                 item.set_pose_markers([])
+        self._relayout_region_stacks()
+
+    def _relayout_region_stacks(self) -> None:
+        """Split overlapping edits and suggestions by the lanes they affect."""
+        if not self._regions and not self._suggestion_placeholders:
+            return
+        stacked: list[StackRegion] = []
+        for item in self._regions.values():
+            stacked.append(
+                StackRegion(
+                    item.operation_id,
+                    item.op_type,
+                    item.start_seconds(),
+                    item.end_seconds(),
+                    len(stacked),
+                )
+            )
+        for item in self._suggestion_placeholders.values():
+            stacked.append(
+                StackRegion(
+                    item.suggestion_id,
+                    OperationType.MUTE,
+                    item.start_seconds(),
+                    item.end_seconds(),
+                    len(stacked),
+                    suggestion=True,
+                )
+            )
+        laid_out = layout_region_stacks(stacked, lane_height=self._lane_height)
+        for item in self._regions.values():
+            item.set_stack_slices(laid_out.get(item.operation_id, ()))
+        for item in self._suggestion_placeholders.values():
+            item.set_stack_slices(laid_out.get(item.suggestion_id, ()))
 
     def sync_suggestions(self, suggestions: list[AiSuggestion]) -> None:
         current_ids = {s.id for s in suggestions}
@@ -1297,6 +1336,7 @@ class TimelineWidget(QGraphicsView):
                 )
                 self._scene.addItem(item)
                 self._suggestion_placeholders[suggestion.id] = item
+        self._relayout_region_stacks()
 
     def _sync_track_items_layout(self) -> None:
         for region in self._regions.values():
@@ -1320,6 +1360,7 @@ class TimelineWidget(QGraphicsView):
             flag.set_scroll_x(self._scroll_x)
 
     def _on_region_geometry(self, op_id: str, start_s: float, end_s: float, final: bool) -> None:
+        self._relayout_region_stacks()
         self.operation_moved.emit(op_id, start_s, end_s, final)
 
     def _on_pose_selected(self, op_id: str, index: int) -> None:
@@ -1580,7 +1621,19 @@ class TimelineWidget(QGraphicsView):
             if is_ruler_y(scene_pos.y()) or is_track_gutter_y(scene_pos.y(), self._lane_height):
                 event.accept()
                 return
-            if self._region_at(event.position().toPoint()) is not None:
+            region = self._region_at(event.position().toPoint())
+            if region is not None:
+                self.clear_flag_selection()
+                self.clear_suggestion_selection()
+                self._clear_right_drag()
+                self._clear_empty_drag()
+                for item in self._regions.values():
+                    item.setSelected(item is region)
+                self.operation_selected.emit(region.operation_id)
+                self.operation_context_menu_requested.emit(
+                    region.operation_id,
+                    event.globalPosition().toPoint(),
+                )
                 event.accept()
                 return
             suggestion = self._suggestion_at(event.position().toPoint())

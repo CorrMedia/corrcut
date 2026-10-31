@@ -4,8 +4,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtWidgets import QWidget
 
-from corrcut.domain.project import Project
+from corrcut.domain.project import Project, SourceFileRecord
 
 
 def _file_mime(path: Path) -> QMimeData:
@@ -74,6 +75,44 @@ def test_loaded_media_ignores_file_drop(qtbot, editor_window, tmp_path: Path) ->
     drop = _drop(mime)
     assert not editor_window.eventFilter(editor_window, drop)
     assert opened == []
+
+
+def test_drop_after_close_project_opens_media(qtbot, editor_window, tmp_path: Path) -> None:
+    media = tmp_path / "clip.mkv"
+    media.write_bytes(b"")
+    editor_window._set_project(
+        Project(
+            source=SourceFileRecord(
+                path=media,
+                fingerprint={},
+                probe={"duration_seconds": 1.0, "subtitle_streams": []},
+            ),
+        )
+    )
+    editor_window._close_project()
+    assert editor_window._project is None
+
+    opened: list[Path] = []
+    editor_window._begin_media_open = opened.append  # type: ignore[method-assign]
+    mime = _file_mime(media)
+    drop = _drop(mime)
+    assert editor_window.eventFilter(editor_window._preview_panel, drop)
+    assert opened == [media]
+
+
+def test_drop_on_preview_tool_window_after_close(qtbot, editor_window, tmp_path: Path) -> None:
+    """Overlays are top-level tool windows. A drop on one still opens the file."""
+    editor_window._close_project()
+    tool = QWidget(editor_window._preview_panel, Qt.WindowType.Tool)
+    qtbot.addWidget(tool)
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"")
+    opened: list[Path] = []
+    editor_window._begin_media_open = opened.append  # type: ignore[method-assign]
+    mime = _file_mime(media)
+    drop = _drop(mime)
+    assert editor_window.eventFilter(tool, drop)
+    assert opened == [media]
 
 
 def test_unknown_drop_is_ignored(qtbot, editor_window, tmp_path: Path) -> None:

@@ -50,6 +50,34 @@ QToolButton#categoryChipRemove:hover {
 }
 """
 
+_GUESS_STYLE = """
+QFrame#categoryGuess {
+    background: transparent;
+    border: 1px dashed #c4a35a;
+    border-radius: 4px;
+}
+QToolButton#categoryGuessApply {
+    color: #e6d3a1;
+    background: transparent;
+    border: none;
+    padding: 1px 2px 1px 6px;
+    text-align: left;
+}
+QToolButton#categoryGuessApply:hover {
+    color: #fff;
+}
+QToolButton#categoryGuessDismiss {
+    color: #c4a35a;
+    background: transparent;
+    border: none;
+    padding: 0 6px 0 2px;
+    font-size: 12px;
+}
+QToolButton#categoryGuessDismiss:hover {
+    color: #fff;
+}
+"""
+
 _FIELD_HEIGHT = 30
 _POPUP_MAX_ROWS = 6
 _POPUP_ROW_HEIGHT = 30
@@ -168,14 +196,50 @@ class _CategoryChip(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
 
+class _CategoryGuessChip(QFrame):
+    """Dashed chip. The label applies the guess; × dismisses it."""
+
+    accepted = Signal(str)
+    dismissed = Signal(str)
+
+    def __init__(self, cat_id: str, label: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.cat_id = cat_id
+        self.setObjectName("categoryGuess")
+        self.setStyleSheet(_GUESS_STYLE)
+        self.setToolTip("From the original caption. Click to apply.")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        apply = QToolButton()
+        apply.setObjectName("categoryGuessApply")
+        apply.setText(f"Suggested: {label}")
+        apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        apply.setToolTip("From the original caption. Click to apply.")
+        apply.clicked.connect(lambda: self.accepted.emit(self.cat_id))
+        dismiss = QToolButton()
+        dismiss.setObjectName("categoryGuessDismiss")
+        dismiss.setText("×")
+        dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
+        dismiss.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        dismiss.setToolTip("Dismiss suggestion")
+        dismiss.clicked.connect(lambda: self.dismissed.emit(self.cat_id))
+        row.addWidget(apply)
+        row.addWidget(dismiss)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+
 class CategoryChipsPicker(QWidget):
     """Selected category chips plus a search field that pops a filtered list."""
 
     categories_changed = Signal()
+    guess_dismissed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._selected: list[str] = []
+        self._guess_id: str | None = None
         self._audio_filter = True
         self._loading = False
         self._catalog: list[CategoryOption] = [
@@ -227,6 +291,25 @@ class CategoryChipsPicker(QWidget):
     def selected_ids(self) -> list[str]:
         return list(self._selected)
 
+    def category_guess_id(self) -> str | None:
+        return self._guess_id
+
+    def set_category_guess(self, cat_id: str | None) -> None:
+        if cat_id is not None and cat_id in self._selected:
+            cat_id = None
+        if cat_id == self._guess_id:
+            return
+        self._guess_id = cat_id
+        self._rebuild_chips()
+
+    def accept_category_guess(self) -> None:
+        if self._guess_id:
+            self._accept_category_guess(self._guess_id)
+
+    def dismiss_category_guess(self) -> None:
+        if self._guess_id:
+            self._dismiss_category_guess(self._guess_id)
+
     def set_audio_filter(self, audio: bool) -> None:
         self._audio_filter = bool(audio)
         if self._popup.isVisible():
@@ -236,6 +319,8 @@ class CategoryChipsPicker(QWidget):
         self._loading = True
         try:
             self._selected = resolve_categories(category_ids)
+            if self._guess_id is not None and self._guess_id in self._selected:
+                self._guess_id = None
             self._rebuild_chips()
             self._search.clear()
             self._hide_popup()
@@ -360,6 +445,8 @@ class CategoryChipsPicker(QWidget):
         if OTHER_ID in resolved and any(cid != OTHER_ID for cid in resolved):
             resolved = [cid for cid in resolved if cid != OTHER_ID]
         self._selected = resolved
+        if self._guess_id is not None and self._guess_id in self._selected:
+            self._guess_id = None
         self._rebuild_chips()
         self._search.clear()
         self._hide_popup()
@@ -387,5 +474,27 @@ class CategoryChipsPicker(QWidget):
             chip = _CategoryChip(cat_id, category_label_for(cat_id), self._chips_host)
             chip.remove_requested.connect(self._remove_category)
             self._chips_layout.addWidget(chip)
+        if self._guess_id and self._guess_id not in self._selected:
+            guess = _CategoryGuessChip(
+                self._guess_id,
+                category_label_for(self._guess_id),
+                self._chips_host,
+            )
+            guess.accepted.connect(self._accept_category_guess)
+            guess.dismissed.connect(self._dismiss_category_guess)
+            self._chips_layout.addWidget(guess)
         self._chips_host.updateGeometry()
         self.updateGeometry()
+
+    def _accept_category_guess(self, cat_id: str) -> None:
+        if cat_id != self._guess_id:
+            return
+        self._guess_id = None
+        self._add_category(cat_id)
+
+    def _dismiss_category_guess(self, cat_id: str) -> None:
+        if self._guess_id is not None and cat_id != self._guess_id:
+            return
+        self._guess_id = None
+        self._rebuild_chips()
+        self.guess_dismissed.emit()

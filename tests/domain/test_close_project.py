@@ -50,8 +50,13 @@ def test_preview_reset_to_idle_after_media(qtbot, tmp_path: Path) -> None:  # ty
 
     assert panel._project is None
     assert panel._media_path is None
+    assert panel._video_region_overlay.isVisible() is False
     if is_mpv_available():
-        assert panel.mpv_available
+        # The native embed is what swallowed drops. Idle must not keep it.
+        assert panel.mpv_available is False
+        panel.show()
+        qtbot.waitExposed(panel)
+        assert panel._empty_preview.isVisible()
 
 
 def test_editor_switch_project_replaces_session(editor_window: EditorWindow) -> None:

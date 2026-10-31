@@ -18,7 +18,7 @@ from corrcut.ui.timeline.region_geometry import (
     snap_resized_edge_to_targets,
     snap_time,
 )
-from corrcut.ui.timeline.region_item import RegionItem, region_type_label
+from corrcut.ui.timeline.region_item import RegionItem, region_edit_label, region_type_label
 
 _app = QApplication.instance() or QApplication([])
 
@@ -528,6 +528,37 @@ def test_pose_marker_outside_region_is_visible_not_clickable() -> None:
 def test_region_type_label_uses_display_name() -> None:
     assert region_type_label(OperationType.MUTE) == "Mute"
     assert region_type_label(OperationType.PIXELATE) == "Pixelate"
+
+
+def test_region_edit_label_names_what_is_filtered() -> None:
+    assert region_edit_label(OperationType.MUTE) == "Mute"
+    assert region_edit_label(OperationType.MUTE, categories=["other"]) == "Mute"
+    assert region_edit_label(OperationType.MUTE, categories=["word_fuck"]) == "Mute · f*ck"
+    assert region_edit_label(OperationType.MUTE, categories=["profanity"]) == "Mute · Profanity"
+    assert (
+        region_edit_label(OperationType.SKIP, categories=["word_hell", "word_damn"])
+        == "Skip · h*ll, d*mn"
+    )
+    assert (
+        region_edit_label(OperationType.COVER, categories=["female_nudity"])
+        == "Cover · Female Nudity"
+    )
+    assert region_edit_label(OperationType.MUTE, description="fuck") == "Mute · f*ck"
+    assert (
+        region_edit_label(OperationType.MUTE, categories=["word_fuck"], description="fuck")
+        == "Mute · f*ck"
+    )
+    assert (
+        region_edit_label(
+            OperationType.BEEP,
+            categories=["word_shit"],
+            description="opening line",
+        )
+        == "Beep · sh*t, opening line"
+    )
+    assert region_edit_label(OperationType.VOLUME, description="background music") == (
+        "Volume · background music"
+    )
 
 
 def test_region_body_path_is_rounded() -> None:

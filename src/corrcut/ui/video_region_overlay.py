@@ -6,7 +6,11 @@ from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QRegion
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
-from corrcut.domain.spatial_keyframes import keep_box_visible, lock_box_to_source_aspect
+from corrcut.domain.spatial_keyframes import (
+    keep_box_visible,
+    lock_box_to_matte_aspect,
+    lock_box_to_source_aspect,
+)
 
 _HANDLE = 14.0
 _CHROME_H = 36
@@ -107,18 +111,24 @@ def apply_overlay_drag(
     dy: float,
     *,
     lock_source_aspect: bool = False,
+    matte: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """Apply a move/resize delta in normalized picture space."""
     box = dict(press)
+    zoom_matte = matte if lock_source_aspect and matte is not None else None
     overflow = not lock_source_aspect
     if mode == "move":
         box["x"] = float(box["x"]) + dx
         box["y"] = float(box["y"]) + dy
-        if overflow:
+        if zoom_matte is not None:
+            box = _clamp_box_to_matte(box, zoom_matte)
+        elif overflow:
             box = keep_box_visible(box)
         else:
             box["x"] = max(0.0, min(1.0 - box["width"], box["x"]))
             box["y"] = max(0.0, min(1.0 - box["height"], box["y"]))
+    elif zoom_matte is not None and mode.startswith("resize_"):
+        box = locked_matte_aspect_resize(press, mode, dx, dy, zoom_matte)
     elif lock_source_aspect and mode.startswith("resize_"):
         box = locked_source_aspect_resize(press, mode, dx, dy)
     elif mode == "resize_br":
@@ -158,9 +168,60 @@ def apply_overlay_drag(
     if overflow and mode != "move":
         box = keep_box_visible(box)
     box = _snap_normalized_box(box, overflow=overflow)
-    if lock_source_aspect:
+    if zoom_matte is not None:
+        box = lock_box_to_matte_aspect(box, zoom_matte)
+    elif lock_source_aspect:
         box = _keep_source_aspect_after_snap(box, mode)
     return box
+
+
+def _copy_matte(matte: dict[str, float] | None) -> dict[str, float] | None:
+    if not isinstance(matte, dict):
+        return None
+    try:
+        copied = {key: float(matte[key]) for key in ("x", "y", "width", "height")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    if copied["width"] <= 0.0 or copied["height"] <= 0.0:
+        return None
+    return copied
+
+
+def _clamp_box_to_matte(box: dict[str, float], matte: dict[str, float]) -> dict[str, float]:
+    mx = float(matte["x"])
+    my = float(matte["y"])
+    mw = float(matte["width"])
+    mh = float(matte["height"])
+    width = float(box["width"])
+    height = float(box["height"])
+    return {
+        "x": min(max(mx, float(box["x"])), mx + mw - width),
+        "y": min(max(my, float(box["y"])), my + mh - height),
+        "width": width,
+        "height": height,
+    }
+
+
+def locked_matte_aspect_resize(
+    press: dict[str, float],
+    mode: str,
+    dx: float,
+    dy: float,
+    matte: dict[str, float],
+) -> dict[str, float]:
+    """Resize from a corner while keeping the matte's normalized aspect."""
+    aspect = float(matte["width"]) / max(1e-6, float(matte["height"]))
+    return locked_aspect_resize(
+        press,
+        mode,
+        dx,
+        dy,
+        aspect=aspect,
+        min_x=float(matte["x"]),
+        min_y=float(matte["y"]),
+        max_x=float(matte["x"]) + float(matte["width"]),
+        max_y=float(matte["y"]) + float(matte["height"]),
+    )
 
 
 def locked_source_aspect_resize(
@@ -170,33 +231,66 @@ def locked_source_aspect_resize(
     dy: float,
 ) -> dict[str, float]:
     """Resize a zoom box from a corner while keeping normalized width == height."""
+    return locked_aspect_resize(press, mode, dx, dy, aspect=1.0)
+
+
+def locked_aspect_resize(
+    press: dict[str, float],
+    mode: str,
+    dx: float,
+    dy: float,
+    *,
+    aspect: float,
+    min_x: float = 0.0,
+    min_y: float = 0.0,
+    max_x: float = 1.0,
+    max_y: float = 1.0,
+) -> dict[str, float]:
+    """Resize from a corner. ``aspect`` is normalized width / height."""
+    ratio = max(1e-6, float(aspect))
     press_w = max(0.02, float(press["width"]))
     press_h = max(0.02, float(press["height"]))
 
-    def _size(proposed_w: float, proposed_h: float, max_w: float, max_h: float) -> float:
-        size = proposed_w if abs(proposed_w - press_w) >= abs(proposed_h - press_h) else proposed_h
-        return max(0.02, min(max_w, max_h, size))
+    def _wh(
+        proposed_w: float,
+        proposed_h: float,
+        limit_w: float,
+        limit_h: float,
+    ) -> tuple[float, float]:
+        if abs(proposed_w - press_w) >= abs(proposed_h - press_h):
+            width = proposed_w
+            height = width / ratio
+        else:
+            height = proposed_h
+            width = height * ratio
+        if width > limit_w:
+            width = limit_w
+            height = width / ratio
+        if height > limit_h:
+            height = limit_h
+            width = height * ratio
+        return max(0.02, width), max(0.02, height)
 
     if mode == "resize_br":
         x0 = float(press["x"])
         y0 = float(press["y"])
-        size = _size(press_w + dx, press_h + dy, 1.0 - x0, 1.0 - y0)
-        return {"x": x0, "y": y0, "width": size, "height": size}
+        width, height = _wh(press_w + dx, press_h + dy, max_x - x0, max_y - y0)
+        return {"x": x0, "y": y0, "width": width, "height": height}
     if mode == "resize_tl":
         right = float(press["x"]) + press_w
         bottom = float(press["y"]) + press_h
-        size = _size(press_w - dx, press_h - dy, right, bottom)
-        return {"x": right - size, "y": bottom - size, "width": size, "height": size}
+        width, height = _wh(press_w - dx, press_h - dy, right - min_x, bottom - min_y)
+        return {"x": right - width, "y": bottom - height, "width": width, "height": height}
     if mode == "resize_tr":
         x0 = float(press["x"])
         bottom = float(press["y"]) + press_h
-        size = _size(press_w + dx, press_h - dy, 1.0 - x0, bottom)
-        return {"x": x0, "y": bottom - size, "width": size, "height": size}
+        width, height = _wh(press_w + dx, press_h - dy, max_x - x0, bottom - min_y)
+        return {"x": x0, "y": bottom - height, "width": width, "height": height}
     if mode == "resize_bl":
         right = float(press["x"]) + press_w
         y0 = float(press["y"])
-        size = _size(press_w - dx, press_h + dy, right, 1.0 - y0)
-        return {"x": right - size, "y": y0, "width": size, "height": size}
+        width, height = _wh(press_w - dx, press_h + dy, right - min_x, max_y - y0)
+        return {"x": right - width, "y": y0, "width": width, "height": height}
     return dict(press)
 
 
@@ -433,6 +527,7 @@ class VideoRegionOverlay(QWidget):
         self._path: list[dict[str, float]] = []
         self._content_aspect = 16 / 9
         self._lock_source_aspect = False
+        self._zoom_matte: dict[str, float] | None = None
         self._content = QRectF(0, 0, 1, 1)
         self._drag_mode: str | None = None
         self._press_global: QPointF | None = None
@@ -488,10 +583,9 @@ class VideoRegionOverlay(QWidget):
         }
         if ghosts is not None:
             self._ghosts = [dict(item) for item in ghosts if isinstance(item, dict)]
-        if self._lock_source_aspect:
-            self._box = lock_box_to_source_aspect(self._box)
-            if ghosts is not None:
-                self._ghosts = [lock_box_to_source_aspect(item) for item in self._ghosts]
+        self._box = self._lock_zoom_box(self._box)
+        if self._lock_source_aspect and ghosts is not None:
+            self._ghosts = [self._lock_zoom_box(item) for item in self._ghosts]
         self._ghost_layer.set_boxes(self._ghosts, self._box, path=self._path)
         self._refresh_mask()
         self.update()
@@ -524,12 +618,20 @@ class VideoRegionOverlay(QWidget):
     def _hides_during_playback(self) -> bool:
         return self._preview_playing and self._lock_source_aspect
 
+    def _lock_zoom_box(self, box: dict[str, float]) -> dict[str, float]:
+        if not self._lock_source_aspect:
+            return box
+        if self._zoom_matte is not None:
+            return lock_box_to_matte_aspect(box, self._zoom_matte)
+        return lock_box_to_source_aspect(box)
+
     def clear(self) -> None:
         self._release_drag()
         self._active = False
         self._interactive = True
         self._ghosts = []
         self._path = []
+        self._zoom_matte = None
         self._keyframe_index = 0
         self._keyframe_count = 1
         self._keyframe_offsets = [0.0]
@@ -561,19 +663,20 @@ class VideoRegionOverlay(QWidget):
         keyframe_count: int | None = None,
         keyframe_offsets: list[float] | None = None,
         lock_source_aspect: bool = False,
+        matte: dict[str, float] | None = None,
     ) -> None:
         if full_frame or box is None:
             self.clear()
             return
         self._lock_source_aspect = bool(lock_source_aspect)
+        self._zoom_matte = _copy_matte(matte) if self._lock_source_aspect else None
         self._box = {
             "x": float(box["x"]),
             "y": float(box["y"]),
             "width": float(box["width"]),
             "height": float(box["height"]),
         }
-        if self._lock_source_aspect:
-            self._box = lock_box_to_source_aspect(self._box)
+        self._box = self._lock_zoom_box(self._box)
         if ghosts is not None:
             ghost_list = ghosts
         elif isinstance(ghost, list):
@@ -585,8 +688,8 @@ class VideoRegionOverlay(QWidget):
         self._ghosts = [dict(item) for item in ghost_list if isinstance(item, dict)]
         self._path = [dict(item) for item in path if isinstance(item, dict)] if path else []
         if self._lock_source_aspect:
-            self._ghosts = [lock_box_to_source_aspect(item) for item in self._ghosts]
-            self._path = [lock_box_to_source_aspect(item) for item in self._path]
+            self._ghosts = [self._lock_zoom_box(item) for item in self._ghosts]
+            self._path = [self._lock_zoom_box(item) for item in self._path]
         count = keyframe_count if keyframe_count is not None else max(1, len(self._ghosts) + 1)
         self._keyframe_count = max(1, int(count))
         if keyframe_offsets:
@@ -816,6 +919,7 @@ class VideoRegionOverlay(QWidget):
             dx,
             dy,
             lock_source_aspect=self._lock_source_aspect,
+            matte=self._zoom_matte,
         )
         self._ghost_layer.set_boxes(self._ghosts, self._box, path=self._path)
         self._refresh_mask()

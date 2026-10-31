@@ -366,6 +366,10 @@ class EditorProjectMixin:
             self._close_work_dialog(dialog)
             QMessageBox.critical(self, "Load failed", str(exc))
             return False
+        if self._project is not None:
+            notice = self._project.unsupported_edits_message()
+            if notice:
+                QMessageBox.warning(self, "Unsupported edits", notice)
         if missing and self._project is not None and self._project.source is not None:
             reply = QMessageBox.warning(
                 self,

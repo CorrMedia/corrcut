@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from PySide6.QtCore import QRectF
 from PySide6.QtWidgets import QApplication
 
@@ -170,6 +171,15 @@ def test_preview_panel_does_not_relayout_during_drag(editor_window: EditorWindow
     assert overlay._content == QRectF(1, 2, 3, 4)  # noqa: SLF001
     overlay._drag_mode = None  # noqa: SLF001
     overlay._content = before  # noqa: SLF001
+
+
+def test_zoom_resize_keeps_matte_aspect() -> None:
+    matte = {"x": 0.0, "y": 0.125, "width": 1.0, "height": 0.75}
+    press = {"x": 0.2, "y": 0.3, "width": 0.4, "height": 0.3}
+    box = apply_overlay_drag(press, "resize_br", 0.1, 0.0, lock_source_aspect=True, matte=matte)
+    assert box["width"] / box["height"] == pytest.approx(matte["width"] / matte["height"])
+    assert box["y"] >= matte["y"] - 1e-9
+    assert box["y"] + box["height"] <= matte["y"] + matte["height"] + 1e-9
 
 
 def test_zoom_resize_keeps_source_aspect() -> None:

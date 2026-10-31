@@ -51,6 +51,7 @@ def _w(stem: str, label: str) -> _Node:
 _PROFANITY_WORDS = (
     _w("arse", "*rse"),
     _w("ass", "*ss"),
+    _w("asshole", "*ssh*le"),
     _w("bastard", "b*st*rd"),
     _w("bitch", "b*tch"),
     _w("bloody", "bl**dy"),
@@ -62,6 +63,7 @@ _PROFANITY_WORDS = (
     _w("fu", "F.U."),
     _w("goddamn", "g*dd*mn"),
     _w("hell", "h*ll"),
+    _w("jackass", "j*ck*ss"),
     _w("piss", "p*ss"),
     _w("prick", "pr*ck"),
     _w("screw", "scr*w"),
@@ -71,6 +73,7 @@ _PROFANITY_WORDS = (
 _BLASPHEMY_WORDS = (
     _w("goddamn", "g*dd*mn"),
     _w("god_derogatory", "God (derogatory)"),
+    _w("lord_derogatory", "Lord (derogatory)"),
     _w("jesus_derogatory", "Jesus (derogatory)"),
     _w("christ_derogatory", "Christ (derogatory)"),
 )
@@ -95,6 +98,7 @@ _CHILDISH_WORDS = (
     _w("geez", "geez"),
     _w("gosh", "gosh"),
     _w("idiot", "idiot"),
+    _w("moron", "moron"),
     _w("omg", "OMG"),
     _w("poop", "poop"),
     _w("shut_up", "shut up"),
@@ -130,6 +134,9 @@ _MAJORS: tuple[tuple[str, tuple[_Node, ...]], ...] = (
         "Language",
         (
             _Node("profanity", "Profanity", _PROFANITY_WORDS),
+            # One leaf each: every crude anatomy reference, and idiomatic vulgarity.
+            _Node("crude_anatomy", "Crude Anatomy"),
+            _Node("vulgar_expression", "Vulgar Expression"),
             _Node("blasphemy", "Blasphemy", _BLASPHEMY_WORDS),
             _Node("racial_slurs", "Racial & Bigoted Slurs", _RACIAL_WORDS),
             _Node("childish_language", "Childish Language", _CHILDISH_WORDS),
@@ -147,6 +154,7 @@ _MAJORS: tuple[tuple[str, tuple[_Node, ...]], ...] = (
             _Node("sexually_suggestive", "Sexually Suggestive"),
             _Node("sexual_reference", "Sexual Reference", _SEXUAL_REFERENCE_WORDS),
             _Node("vulgar_gestures", "Vulgar Gestures"),
+            _Node("vulgar_humor", "Vulgar Humor"),
         ),
     ),
     (
@@ -356,11 +364,25 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "drugs": ("drugs_illegal",),
     "alcohol": ("drugs_illegal",),
     "credits": ("opening_credits",),
+    "ass_hole": ("word_asshole",),
+    "arsehole": ("word_asshole",),
     "f_word": ("word_fuck",),
     "fword": ("word_fuck",),
     "fuck": ("word_fuck",),
     "n_word": ("word_n_word",),
     "nword": ("word_n_word",),
+    "balls": ("crude_anatomy",),
+    "ball_sack": ("crude_anatomy",),
+    "ballsack": ("crude_anatomy",),
+    "word_balls": ("crude_anatomy",),
+    "word_ball_sack": ("crude_anatomy",),
+    "tits": ("crude_anatomy",),
+    "tit": ("crude_anatomy",),
+    "word_tits": ("crude_anatomy",),
+    "orgasm": ("crude_anatomy",),
+    "orgasmic": ("crude_anatomy",),
+    "word_orgasm": ("crude_anatomy",),
+    "lord": ("word_lord_derogatory",),
     "test": (OTHER_ID,),
 }
 
@@ -381,7 +403,7 @@ _WORD_SYNONYMS: dict[str, str] = {
     "hookers": "word_prostitute",
     "biatch": "word_bitch",
     "shite": "word_shit",
-    "arsehole": "word_arse",
+    "arsehole": "word_asshole",
     "frick": "word_frickin",
     "fricking": "word_frickin",
     "freaking": "word_freakin",
@@ -521,6 +543,14 @@ def _match_stems(compact: str, stems: tuple[_WordStem, ...]) -> str | None:
     return None
 
 
+def _is_crude_anatomy(text: str, compact: str) -> bool:
+    """True when *text* is a spoken crude-anatomy token, including inflections."""
+    key = normalize_category_token(text)
+    if _ALIASES.get(key) == ("crude_anatomy",):
+        return True
+    return any(_ALIASES.get(cand) == ("crude_anatomy",) for cand in _inflection_candidates(compact))
+
+
 def _racial_leaf(compact: str) -> str:
     if compact.startswith("nigg"):
         return "word_n_word"
@@ -531,7 +561,11 @@ def _racial_leaf(compact: str) -> str:
 
 
 def match_muted_word(text: str, *, preferred_parent: str | None = None) -> str | None:
-    """Map a muted word to a ``word_*`` catalog id when one is a good fit."""
+    """Map a muted word to a catalog id when one is a good fit.
+
+    Word leaves win (``word_asshole``, ``word_jackass``). Crude anatomy is one
+    leaf for the whole group (``balls``, ``tits``, ``orgasm``), not a word list.
+    """
     compact = _letters(text)
     if not compact:
         return None
@@ -550,6 +584,8 @@ def match_muted_word(text: str, *, preferred_parent: str | None = None) -> str |
     matched = _match_stems(compact, _WORD_STEMS)
     if matched:
         return matched
+    if _is_crude_anatomy(text, compact):
+        return "crude_anatomy"
     if compact.startswith("nigg"):
         return "word_n_word"
     return None
@@ -578,6 +614,45 @@ def categories_for_suggestion(
     if category.strip():
         return resolve_category(category)
     return [OTHER_ID]
+
+
+def category_for_flagged_text(
+    *,
+    matched_term: str = "",
+    matched_word: str = "",
+    category: str = "",
+    audio: bool,
+) -> str | None:
+    """Catalog id for a lexicon hit on original caption text.
+
+    Audio edits keep the spoken leaf (``word_fuck``). Visual edits use the
+    caption twin when the catalog has one (``word_caption_fuck``), and
+    ``word_caption_other`` for every other hit. Empty input suggests nothing.
+    """
+    if not any(part.strip() for part in (matched_term, matched_word, category)):
+        return None
+    spoken = categories_for_suggestion(
+        matched_term=matched_term,
+        matched_word=matched_word,
+        category=category,
+    )
+    spoken_id = spoken[0] if spoken else OTHER_ID
+    if audio:
+        if spoken_id == OTHER_ID:
+            return None
+        return spoken_id
+    return _caption_category_for_spoken(spoken_id)
+
+
+def _caption_category_for_spoken(spoken_id: str) -> str:
+    if spoken_id.startswith("word_caption_") and spoken_id in CATEGORY_IDS:
+        return spoken_id
+    if spoken_id.startswith("word_"):
+        stem = spoken_id[len("word_") :]
+        caption_id = f"word_caption_{stem}"
+        if caption_id in CATEGORY_IDS:
+            return caption_id
+    return "word_caption_other"
 
 
 def censored_profanity_text(

@@ -128,6 +128,7 @@ class _EmptyPreview(QWidget):
         )
         # QWidget subclasses ignore stylesheet backgrounds unless they paint them.
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAcceptDrops(True)
         column = QVBoxLayout(self)
         column.setContentsMargins(24, 24, 24, 24)
         column.setSpacing(14)
@@ -556,6 +557,8 @@ class PreviewPanel(QWidget):
         # frame, and a time-pos tick in that window would seek to the skip end.
         self._skip_jumps_enabled = False
         self._playback_rate = 1.0
+        # Survives the Windows save/open dialog, which destroys and recreates mpv.
+        self._audio_output_device: str | None = None
         self._speed_actions: list[tuple[QAction, float]] = []
         self._apply_zoom_preview = True
         self._lavfi_apply_timer = QTimer(self)
@@ -1063,6 +1066,7 @@ class PreviewPanel(QWidget):
         keyframe_count: int | None = None,
         keyframe_offsets: list[float] | None = None,
         lock_source_aspect: bool = False,
+        zoom_matte: dict[str, float] | None = None,
     ) -> None:
         self._video_region_overlay.set_content_aspect(video_width, video_height)
         if box is None and not full_frame:
@@ -1083,6 +1087,7 @@ class PreviewPanel(QWidget):
             keyframe_count=keyframe_count,
             keyframe_offsets=keyframe_offsets,
             lock_source_aspect=lock_source_aspect,
+            matte=zoom_matte,
         )
         self._reposition_video_region_overlay()
         self._sync_zoom_preview_mode()
@@ -1281,6 +1286,7 @@ class PreviewPanel(QWidget):
         self._sync_volume()
 
         self._video_layout_slot.addWidget(self._mpv_widget)
+        self._apply_audio_output_device()
         self._wire_mpv_overlay_stacking()
         self._sync_subtitles_toggle()
         self._sync_preview_guidance()
@@ -1520,17 +1526,26 @@ class PreviewPanel(QWidget):
         self._backend = None
 
     def reset_to_idle(self) -> None:
-        """Unload media and restore idle preview without tearing down the mpv embed."""
+        """Unload media and restore the empty preview.
+
+        The mpv embed is a native window. After it has been shown, hiding it
+        still leaves that window above the empty preview, and file drops land
+        on it instead of the editor. Removing the embed returns the preview to
+        the same drop target as a freshly opened window. The next open creates
+        a new one.
+        """
         self.exit_fullscreen()
         self.cancel_pending_work()
         self._reset_subtitle_overlay_cache()
+        self._subtitle_overlay.hide()
+        self.clear_video_region()
         self._project = None
         self._refresh_skip_ranges()
         self._media_path = None
-        embed = _mpv_embed_widget(self._mpv_widget)
-        backend = embed.backend if embed is not None else self._backend
-        if backend is not None:
-            backend.unload_media()
+        if _mpv_embed_widget(self._mpv_widget) is not None:
+            self.unmount_mpv_embed()
+        elif self._backend is not None:
+            self._backend.unload_media()
         elif not is_mpv_available() and self._video_layout_slot.count() == 0:
             placeholder = QWidget()
             placeholder.setMinimumHeight(240)
@@ -1545,6 +1560,7 @@ class PreviewPanel(QWidget):
     def unmount_mpv_embed(self) -> None:
         """Destroy the native mpv embed widget (Windows file dialogs deadlock on reuse)."""
         self.exit_fullscreen()
+        self._capture_audio_output_device()
         self._shutdown_embedded_player(for_modal=True)
         self._remove_video_widget()
         placeholder = QWidget()
@@ -1560,6 +1576,7 @@ class PreviewPanel(QWidget):
     def prepare_for_modal_dialog(self) -> None:
         """Hide mpv and release the file before a modal dialog (Windows deadlock fix)."""
         self.exit_fullscreen()
+        self._capture_audio_output_device()
         if sys.platform == "win32":
             self.unmount_mpv_embed()
             return
@@ -1701,6 +1718,7 @@ class PreviewPanel(QWidget):
                 if graph:
                     self._backend.set_lavfi_complex(graph)
         self._media_setup_generation = generation
+        self._apply_audio_output_device()
         self._sync_audio_devices()
         QTimer.singleShot(0, lambda g=generation: self._apply_deferred_subtitles(g))
 
@@ -1780,15 +1798,47 @@ class PreviewPanel(QWidget):
 
     def set_audio_output_device(self, name: str) -> bool:
         """Select an mpv audio output device by internal name."""
-        if self._backend is None:
+        cleaned = name.strip()
+        if not cleaned or self._backend is None:
             return False
         try:
-            self._backend.set_audio_device(name)
-            # Keep the combo box in sync if this change came from a menu action.
-            self._sync_audio_devices()
-            return True
+            applied = self._backend.set_audio_device(cleaned)
         except Exception:
             return False
+        if applied is False:
+            return False
+        self._audio_output_device = cleaned
+        # Keep the combo box in sync if this change came from a menu action.
+        self._sync_audio_devices()
+        return True
+
+    def _capture_audio_output_device(self) -> None:
+        """Remember the live output before mpv is torn down for a file dialog."""
+        if self._backend is None:
+            return
+        reader = getattr(self._backend, "current_audio_device", None)
+        if not callable(reader):
+            return
+        try:
+            current = str(reader() or "").strip()
+        except Exception:
+            return
+        # "auto" is mpv's reset value. A chosen device is already stored by
+        # set_audio_output_device, and a live read of auto must not replace it.
+        if current and current != "auto":
+            self._audio_output_device = current
+
+    def _apply_audio_output_device(self) -> None:
+        name = self._audio_output_device
+        if not name or self._backend is None:
+            return
+        setter = getattr(self._backend, "set_audio_device", None)
+        if not callable(setter):
+            return
+        try:
+            setter(name)
+        except Exception:
+            return
 
     def _apply_subtitles_checkbox(self) -> None:
         has_cues = bool(self._project and self._project.subtitle_cues)

@@ -87,6 +87,11 @@ def test_suggestion_edit_label_names_the_mute() -> None:
     suggestion.category = ""
     assert suggestion_edit_label(suggestion) == "Mute · well-known"
 
+    suggestion.matched_word = "-damn-"
+    suggestion.matched_term = "damn"
+    suggestion.category = "profanity"
+    assert suggestion_edit_label(suggestion) == "Mute · d*mn"
+
     suggestion.matched_word = "fuckin'"
     suggestion.matched_term = "fuckin'"
     assert suggestion_edit_label(suggestion) == "Mute · f*ck"
@@ -215,9 +220,10 @@ def test_delete_shortcut_rejects_selected_suggestion(editor_window: EditorWindow
     assert suggestion.id not in editor_window._timeline._suggestion_placeholders  # noqa: SLF001
 
 
-def test_region_click_wins_over_overlapping_suggestion() -> None:
+def test_stacked_suggestion_is_its_own_click_target() -> None:
     timeline = _shown_timeline()
     suggestion = _suggestion(2.0, 5.0)
+    other = _suggestion(3.0, 6.0)
     operation = Operation.create(
         OperationType.MUTE,
         0,
@@ -226,9 +232,19 @@ def test_region_click_wins_over_overlapping_suggestion() -> None:
         TimePoint(Fraction(5)),
     )
     timeline.sync_operations([operation])
-    timeline.sync_suggestions([suggestion])
-    item = timeline._suggestion_placeholders[suggestion.id]  # noqa: SLF001
-    _press(timeline, _item_view_pos(timeline, item), button=Qt.MouseButton.LeftButton)
+    timeline.sync_suggestions([suggestion, other])
+    mute = timeline._regions[operation.id].rect()  # noqa: SLF001
+    first = timeline._suggestion_placeholders[suggestion.id]  # noqa: SLF001
+    second = timeline._suggestion_placeholders[other.id]  # noqa: SLF001
+    assert mute.bottom() <= first.rect().top()
+    assert first.rect().bottom() <= second.rect().top()
+
+    _press(timeline, _item_view_pos(timeline, first), button=Qt.MouseButton.LeftButton)
+    assert timeline.selected_suggestion_id() == suggestion.id
+    assert timeline.selected_operation_id() is None
+
+    mute_pos = timeline.mapFromScene(mute.center())
+    _press(timeline, mute_pos, button=Qt.MouseButton.LeftButton)
     assert timeline.selected_operation_id() == operation.id
     assert timeline.selected_suggestion_id() is None
 

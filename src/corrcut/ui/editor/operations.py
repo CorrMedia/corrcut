@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 from PySide6.QtCore import QTimer
 
 from corrcut.ai.pipeline import apply_suggestion, reset_suggestion_to_pending, revoke_suggestion
@@ -19,6 +21,7 @@ from corrcut.domain.operation import (
     is_spatial_operation,
     normalize_operation_type,
 )
+from corrcut.domain.region_paste import duplicate_operation
 from corrcut.domain.spatial_keyframes import (
     SpatialKeyframe,
     add_spatial_keyframe,
@@ -34,6 +37,7 @@ from corrcut.domain.spatial_keyframes import (
     set_spatial_keyframes,
     spatial_keyframes,
 )
+from corrcut.domain.subtitle_cue import SubtitleCue, SubtitleSource
 from corrcut.domain.time_point import TimePoint
 from corrcut.ui.editor.undo import _OpFields
 from corrcut.ui.preview_panel import LAVFI_DRAG_DEBOUNCE_MS
@@ -116,6 +120,7 @@ class EditorOperationsMixin:
         self._operations_panel.select_operation(op_id, emit_selection_changed=False)
         self._timeline.select_operation(op_id)
         if self._project is None:
+            self._sync_region_clipboard_actions()
             return
         for op in self._project.operations:
             if op.id == op_id:
@@ -128,6 +133,7 @@ class EditorOperationsMixin:
                 self._sync_type_tool_strip(op.type)
                 break
         self._sync_beep_tone_for_selection()
+        self._sync_region_clipboard_actions()
 
     def _on_timeline_region_deselected(self) -> None:
         self._select_spatial_region()
@@ -135,6 +141,7 @@ class EditorOperationsMixin:
         self._timeline_panel.set_beep_tone_for_operation(None)
         self._preview_panel.clear_video_region()
         self._sync_type_tool_strip(None)
+        self._sync_region_clipboard_actions()
 
     def _on_operation_params_changed(
         self,
@@ -175,13 +182,35 @@ class EditorOperationsMixin:
             if project is not None
             else {}
         )
+        cues, language = self._category_guess_inputs()
         self._operations_panel.load_operations(
             operations,
             strategy=track.dialogue_target_strategy if track else None,
             channel_layout=track.channel_layout if track else None,
             channels=track.channels if track else 0,
             track_languages=languages,
+            subtitle_cues=cues,
+            cue_language=language,
         )
+
+    def _category_guess_inputs(self) -> tuple[list[SubtitleCue], str | None]:
+        """Every stored cue, plus the selected track language for the lexicon."""
+        project = self._project
+        if project is None:
+            return [], None
+        from corrcut.engine.subtitles.cue_sets import cues_for_source
+
+        cues: list[SubtitleCue] = []
+        for source in (
+            SubtitleSource.EMBEDDED,
+            SubtitleSource.OCR,
+            SubtitleSource.USER,
+            SubtitleSource.WHISPER,
+        ):
+            cues.extend(cues_for_source(project, source))
+        track = project.selected_track()
+        language = project.track_language(track)[0] if track is not None else None
+        return cues, language
 
     def _refresh_operations_panel(
         self,
@@ -239,6 +268,7 @@ class EditorOperationsMixin:
         self._sync_type_tool_strip(op.type)
         self._regenerate_subtitles_for_operations()
         self._notify_project_modified()
+        self._sync_region_clipboard_actions()
         self._push_undo(
             "create region",
             undo=lambda: self._undo_remove_operation(op.id),
@@ -297,14 +327,113 @@ class EditorOperationsMixin:
             self._sync_type_tool_strip(None)
         self._regenerate_subtitles_for_operations()
         self._notify_project_modified()
+        self._sync_region_clipboard_actions()
         self._push_undo(
             "delete region",
             undo=lambda: self._undo_add_operation(removed, index),
             redo=lambda: self._undo_remove_operation(op_id),
         )
 
+    def _selected_region(self) -> Operation | None:
+        op_id = self._timeline.selected_operation_id()
+        if op_id is None:
+            op_id = self._operations_panel.current_operation_id()
+        return self._find_operation(op_id)
+
+    def _sync_region_clipboard_actions(self) -> None:
+        copy_action = getattr(self, "_copy_region_action", None)
+        paste_action = getattr(self, "_paste_region_action", None)
+        if copy_action is not None:
+            copy_action.setEnabled(self._selected_region() is not None)
+        if paste_action is not None:
+            paste_action.setEnabled(
+                getattr(self, "_copied_region", None) is not None and self._timeline_tools_allowed()
+            )
+
+    def _copy_selected_region(self) -> None:
+        if self._focus_blocks_edit_shortcut():
+            return
+        op = self._selected_region()
+        if op is None:
+            return
+        self._copied_region = deepcopy(op)
+        self._sync_region_clipboard_actions()
+        self._status.showMessage("Copied region", 2000)
+
+    def _paste_region(self) -> None:
+        if self._focus_blocks_edit_shortcut():
+            return
+        if not self._timeline_tools_allowed() or self._project is None:
+            return
+        source = getattr(self, "_copied_region", None)
+        if source is None:
+            return
+        track = self._project.selected_track()
+        rate = track.sample_rate if track is not None and track.sample_rate else 48000
+        cloned = duplicate_operation(
+            source,
+            self._timeline.playhead_seconds(),
+            sample_rate=rate,
+            media_end_s=self._duration,
+        )
+        if cloned is None:
+            self._status.showMessage("Not enough room to paste the region", 2500)
+            return
+        self._retarget_pasted_audio(cloned)
+        cloned.order = len(self._project.operations)
+        index = len(self._project.operations)
+        self._project.operations.append(cloned)
+        self._refresh_operations_panel()
+        self._operations_panel.select_operation(cloned.id, emit_selection_changed=False)
+        self._timeline.select_operation(cloned.id)
+        self._select_spatial_region()
+        self._sync_beep_tone_for_selection()
+        self._sync_video_region_overlay(cloned, endpoint="start")
+        self._sync_type_tool_strip(cloned.type)
+        self._regenerate_subtitles_for_operations()
+        self._notify_project_modified()
+        self._sync_region_clipboard_actions()
+        self._status.showMessage("Pasted region", 2000)
+        self._push_undo(
+            "paste region",
+            undo=lambda: self._undo_remove_operation(cloned.id),
+            redo=lambda: self._undo_add_operation(cloned, index),
+        )
+
+    def _retarget_pasted_audio(self, op: Operation) -> None:
+        """Keep a pasted audio edit on the track that is currently showing."""
+        if self._project is None or not is_audio_operation(op.type):
+            return
+        track = self._project.selected_track()
+        if track is None or self._project.audio_op_matches_track(op, track):
+            return
+        op.scope = OperationScope(
+            stream_index=track.stream_index,
+            channels=list(self._project.default_channels_for_selected()),
+        )
+        op.language = self._project.track_language(track)[0]
+
+    def _on_region_context_menu(self, op_id: str, global_pos) -> None:  # type: ignore[no-untyped-def]
+        from PySide6.QtGui import QAction
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        copy_action = QAction("Copy region", menu)
+        copy_action.triggered.connect(self._copy_selected_region)
+        menu.addAction(copy_action)
+        paste_action = QAction("Paste region", menu)
+        paste_action.setEnabled(getattr(self, "_copied_region", None) is not None)
+        paste_action.triggered.connect(self._paste_region)
+        menu.addAction(paste_action)
+        menu.addSeparator()
+        delete_action = QAction("Delete region", menu)
+        delete_action.triggered.connect(lambda _checked=False: self._delete_operation(op_id))
+        menu.addAction(delete_action)
+        menu.exec(global_pos)
+
     def _on_op_selection(self, op_id: str) -> None:
         if self._project is None:
+            self._sync_region_clipboard_actions()
             return
         self._select_spatial_region()
         self._timeline.select_operation(op_id)
@@ -316,9 +445,11 @@ class EditorOperationsMixin:
                 self._sync_beep_tone_for_selection()
                 self._sync_video_region_overlay(op, endpoint="start")
                 self._sync_type_tool_strip(op.type)
+                self._sync_region_clipboard_actions()
                 return
         self._preview_panel.clear_video_region()
         self._sync_type_tool_strip(None)
+        self._sync_region_clipboard_actions()
 
     def _sync_video_region_overlay(
         self,
@@ -381,6 +512,7 @@ class EditorOperationsMixin:
             keyframe_count=len(kfs),
             keyframe_offsets=[(kf.seconds - start_s) / duration for kf in kfs],
             lock_source_aspect=op.type == OperationType.ZOOM,
+            zoom_matte=self._active_zoom_matte() if op.type == OperationType.ZOOM else None,
             **self._video_size_kwargs(),
         )
         syncer = getattr(self._timeline, "sync_pose_markers", None)

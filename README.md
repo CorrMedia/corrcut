@@ -2,11 +2,11 @@
 
 ![CorrCUT editor](docs/images/corrcut-editor.png)
 
-Windows app for private home viewing. It saves a project file (`{stem}.corrcut`) beside the movie and can export a CorrMedia sidecar (`{stem}.corr.json`). Preview, a waveform timeline, captions, OCR, and Whisper are in the editor. CorrMedia applies the sidecar while that file plays. The app does not create a new movie file.
+Windows app for private home viewing. It does not modify the movie file, and it does not create a new one. Edits are stored beside the movie: a project file (`{stem}.corrcut`) for the editor, and an exported CorrMedia sidecar (`{stem}.corr.json`) for playback. That sidecar requires the modified Jellyfin server with the CorrMedia extension, which applies it while the original file plays. Preview, a waveform timeline, captions, OCR, and Whisper are in the editor.
 
 ## Use
 
-For private home viewing of a copy you are allowed to play. Work is saved in a .corrcut project. Export writes a corr.json sidecar that CorrMedia applies during playback. This app does not create a new movie file.
+For private home viewing of a copy you are allowed to play. The movie file is left unchanged. Work is saved in a .corrcut project. Export writes a corr.json sidecar, and playback of those edits requires the modified Jellyfin server with the CorrMedia extension.
 
 This repository does not ship movies, a shared filter catalog, or generated replacement audio or video. Those stay on the machine that authored the project.
 
@@ -81,7 +81,7 @@ Do **not** use system `python` if it is 3.14. PaddleOCR only runs on 3.12/3.13; 
 6. **Playback** menu — Play/Pause (Space), frame step (←/→), toggle edited playback (A). Scrubbing the timeline seeks preview; playback updates the playhead.
 7. **File → Close project** — clears the current session (timeline, preview, and streams).
 8. **File → Save project** — writes `{stem}.corrcut` next to the media (edits, and caption or transcript text when those were loaded).
-9. **File → Export → corr.json** — writes `{stem}.corr.json` for the CorrMedia plugin (mute, volume, beep, skip, zoom, crop, blur, pixelate, cover, blank). CorrMedia works with Jellyfin and applies the sidecar during playback. **File → Import → corr.json…** loads an existing sidecar.
+9. **File → Export → corr.json** — writes `{stem}.corr.json` beside the movie (mute, volume, beep, skip, zoom, crop, blur, pixelate, cover, blank). The movie file is not changed. The sidecar requires the modified Jellyfin server with the CorrMedia extension, which applies it during playback. **File → Import → corr.json…** loads an existing sidecar.
 10. **AI → Generate profanity suggestions…** — Whisper plus text/OCR subtitles when available; review and accept into mute regions with categories.
 11. **Help → About CorrCUT** — use notice, version, and where to find third-party licenses.
 

@@ -20,6 +20,12 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsRectItem, QStyleOptionGraphicsItem, QWidget
 from shiboken6 import isValid
 
+from corrcut.domain.corr_categories import (
+    OTHER_ID,
+    censored_profanity_text,
+    option_for_category_id,
+    resolve_categories,
+)
 from corrcut.domain.operation import CensorParams, OperationType
 from corrcut.ui.timeline.region_geometry import (
     MIN_REGION_DURATION_S,
@@ -33,6 +39,7 @@ from corrcut.ui.timeline.region_geometry import (
     snap_time,
     sorted_snap_targets,
 )
+from corrcut.ui.timeline.region_stack import StackSlice
 from corrcut.ui.timeline.timeline_lanes import TimelineLane, lane_for_operation_type, lane_rect
 
 GeometryChangedCallback = Callable[[str, float, float, bool], None]
@@ -135,6 +142,45 @@ def region_type_label(op_type: OperationType) -> str:
     return _REGION_TYPE_LABELS.get(op_type, op_type.value.replace("_", " ").title())
 
 
+def region_filter_detail(
+    categories: list[str] | None = None,
+    description: str | None = None,
+) -> str:
+    """Censored name of what an edit removes, when the edit records one.
+
+    Category labels already use the catalog spelling (``f*ck``). A free-text
+    description is censored the same way suggestions are. The generic ``other``
+    tag is omitted so an untagged region stays unlabeled.
+    """
+    labels: list[str] = []
+    for cat_id in resolve_categories(categories):
+        if cat_id == OTHER_ID:
+            continue
+        option = option_for_category_id(cat_id)
+        label = (option.label if option is not None else cat_id).strip()
+        if label and label.casefold() not in {item.casefold() for item in labels}:
+            labels.append(label)
+    note = (description or "").strip()
+    if note:
+        shown = censored_profanity_text(note).strip()
+        if shown and shown.casefold() not in {item.casefold() for item in labels}:
+            labels.append(shown)
+    return ", ".join(labels)
+
+
+def region_edit_label(
+    op_type: OperationType,
+    categories: list[str] | None = None,
+    description: str | None = None,
+) -> str:
+    """Timeline header: edit type, plus what it filters when that is known."""
+    base = region_type_label(op_type)
+    detail = region_filter_detail(categories, description)
+    if not detail:
+        return base
+    return f"{base} · {detail}"
+
+
 class RegionItem(QGraphicsRectItem):
     """Visual representation of an Operation time range."""
 
@@ -190,6 +236,8 @@ class RegionItem(QGraphicsRectItem):
         self._chrome_edits_on_press = True
         self._edit_enabled = True
         self._playback_included = True
+        self._categories: list[str] = []
+        self._description: str | None = None
         self._hovered_handle: TrimHitZone | None = None
         self._pointer_down = False
         self._handle_opacity: dict[str, float] = {"left": 0.0, "right": 0.0}
@@ -199,6 +247,8 @@ class RegionItem(QGraphicsRectItem):
         self._magnetic_snap = True
         self._snap_to_scene_cuts = True
         self._scene_cut_times: tuple[float, ...] = ()
+        self._stack_slices: tuple[StackSlice, ...] = ()
+        self._piece_key: tuple[tuple[float, float, float, float], ...] = ()
         # Built once per move/trim gesture. Scene cuts stay sorted for bisect.
         self._snap_target_cache: SortedSnapTargets | None = None
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
@@ -248,6 +298,14 @@ class RegionItem(QGraphicsRectItem):
         if lane_height == self._track_height:
             return
         self._track_height = lane_height
+        self._update_geometry()
+
+    def set_stack_slices(self, slices: tuple[StackSlice, ...] | list[StackSlice]) -> None:
+        """Visible bands from the timeline stack layout. Empty falls back to the full lane."""
+        new = tuple(slices)
+        if new == self._stack_slices:
+            return
+        self._stack_slices = new
         self._update_geometry()
 
     def set_pixels_per_second(self, pps: float) -> None:
@@ -343,7 +401,34 @@ class RegionItem(QGraphicsRectItem):
         self._apply_lane_z()
         self._apply_style()
         self._update_geometry()
+        self._sync_header_tooltip()
         self.update()
+
+    def set_filter_context(
+        self,
+        categories: list[str] | None,
+        description: str | None = None,
+    ) -> None:
+        """Remember the categories and note painted in the region header."""
+        categories = list(categories or [])
+        description = (description or "").strip() or None
+        if categories == self._categories and description == self._description:
+            return
+        self._categories = categories
+        self._description = description
+        self._sync_header_tooltip()
+        self.update()
+
+    def display_label(self) -> str:
+        return region_edit_label(
+            self.op_type,
+            categories=self._categories,
+            description=self._description,
+        )
+
+    def _sync_header_tooltip(self) -> None:
+        detail = region_filter_detail(self._categories, self._description)
+        self.setToolTip(self.display_label() if detail else "")
 
     def set_op_type(self, op_type: OperationType) -> None:
         self.set_operation_type(op_type)
@@ -401,9 +486,14 @@ class RegionItem(QGraphicsRectItem):
         right = max(rect.right(), max(xs) + pad)
         return QRectF(left, rect.top() - 1.0, right - left, rect.height() + 2.0)
 
-    def shape(self):
+    def shape(self) -> QPainterPath:
         path = QPainterPath()
-        path.addRect(self.rect())
+        pieces = self._piece_rects()
+        if not pieces:
+            path.addRect(self.rect())
+            return path
+        for piece in pieces:
+            path.addRect(piece)
         return path
 
     def geometry_edits_allowed(self) -> bool:
@@ -520,19 +610,50 @@ class RegionItem(QGraphicsRectItem):
             self.update()
         return super().itemChange(change, value)
 
+    def _piece_rects(self) -> list[QRectF]:
+        if not self._stack_slices:
+            return []
+        rects: list[QRectF] = []
+        for sl in self._stack_slices:
+            lo = min(sl.start_s, sl.end_s)
+            hi = max(sl.start_s, sl.end_s)
+            x = lo * self._pps - self._scroll_x
+            width = max(self.MIN_WIDTH * self._pps, (hi - lo) * self._pps)
+            rects.append(QRectF(x, sl.top, width, max(1.0, sl.bottom - sl.top)))
+        return rects
+
     def _update_geometry(self) -> None:
-        new_rect = lane_rect(
-            self.lane(),
-            self._start_s,
-            self._end_s,
-            self._pps,
-            self._scroll_x,
-            lane_height=self._track_height,
+        pieces = self._piece_rects()
+        if not pieces:
+            new_rect = lane_rect(
+                self.lane(),
+                self._start_s,
+                self._end_s,
+                self._pps,
+                self._scroll_x,
+                lane_height=self._track_height,
+            )
+        else:
+            new_rect = pieces[0]
+            for piece in pieces[1:]:
+                new_rect = new_rect.united(piece)
+        piece_key = tuple(
+            (
+                round(piece.x(), 3),
+                round(piece.y(), 3),
+                round(piece.width(), 3),
+                round(piece.height(), 3),
+            )
+            for piece in pieces
         )
-        if self.rect() == new_rect:
+        if self.rect() == new_rect and piece_key == self._piece_key:
             return
+        self._piece_key = piece_key
         self.prepareGeometryChange()
-        self.setRect(new_rect)
+        if self.rect() != new_rect:
+            self.setRect(new_rect)
+        else:
+            self.update()
 
     def _notify_geometry_changed(self, final: bool) -> None:
         if self._on_geometry_changed is not None:
@@ -549,10 +670,20 @@ class RegionItem(QGraphicsRectItem):
         return min(self.CORNER_RADIUS, rect.width() / 4.0, rect.height() / 4.0)
 
     def _body_path(self, rect: QRectF) -> QPainterPath:
+        pieces = self._piece_rects()
+        if len(pieces) <= 1:
+            target = pieces[0] if pieces else rect
+            path = QPainterPath()
+            radius = self._corner_radius(target)
+            path.addRoundedRect(target, radius, radius)
+            return path
+        # Overlap the pieces slightly so a stepped skip welds into one outline.
         path = QPainterPath()
-        radius = self._corner_radius(rect)
-        path.addRoundedRect(rect, radius, radius)
-        return path
+        path.setFillRule(Qt.FillRule.WindingFill)
+        for piece in pieces:
+            path.addRect(piece.adjusted(-0.35, -0.35, 0.35, 0.35))
+        united = path.simplified()
+        return united if not united.isEmpty() else path
 
     def paint(
         self,
@@ -585,7 +716,8 @@ class RegionItem(QGraphicsRectItem):
                 handle_alpha = round(base_alpha * opacity)
                 painter.setBrush(QColor(255, 255, 255, max(0, min(255, handle_alpha))))
                 painter.drawRect(handle)
-        self._paint_type_header(painter, rect)
+        for piece in self._piece_rects() or (rect,):
+            self._paint_type_header(painter, piece)
 
         if self._edit_enabled and self.isSelected() and rect.width() >= self.MIN_INLINE_WIDTH:
             if self.op_type == OperationType.VOLUME:
@@ -676,7 +808,7 @@ class RegionItem(QGraphicsRectItem):
         text_rect = header.adjusted(6, 0, -6, 0)
         metrics = QFontMetrics(font)
         label = metrics.elidedText(
-            region_type_label(self.op_type),
+            self.display_label(),
             Qt.TextElideMode.ElideRight,
             max(1, int(text_rect.width())),
         )

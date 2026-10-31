@@ -15,6 +15,7 @@ from corrcut.domain.operation import (
 from corrcut.domain.spatial_keyframes import (
     clip_box_to_frame,
     expand_spatial_operation,
+    lock_box_to_matte_aspect,
     lock_box_to_source_aspect,
 )
 from corrcut.domain.video_matte import is_plausible_bar_matte, is_trivial_matte
@@ -116,7 +117,6 @@ def _box_xywh(
     opts: VideoCompileOptions | None = None,
 ) -> tuple[dict[str, float], dict[str, float]] | None:
     """Start/end normalized boxes for spatial video ops; None = full frame."""
-    del opts  # Zoom preview keeps square boxes; matte is applied via drawbox bars.
     if op.type == OperationType.BLANK:
         return None
 
@@ -158,9 +158,21 @@ def _box_xywh(
     else:
         end = dict(start)
     if op.type == OperationType.ZOOM:
-        start = lock_box_to_source_aspect(start)
-        end = lock_box_to_source_aspect(end)
+        matte = _zoom_matte(opts)
+        if matte is not None:
+            start = lock_box_to_matte_aspect(start, matte)
+            end = lock_box_to_matte_aspect(end, matte)
+        else:
+            start = lock_box_to_source_aspect(start)
+            end = lock_box_to_source_aspect(end)
     return start, end
+
+
+def _zoom_matte(opts: VideoCompileOptions | None) -> dict[str, float] | None:
+    """Matte used to frame a zoom, or None when the punch-in fills the frame."""
+    if opts is None or opts.frame_width < 2 or opts.frame_height < 2:
+        return None
+    return opts.active_matte()
 
 
 @dataclass(frozen=True)
@@ -185,8 +197,10 @@ def compile_preview_video_effects(
     output pad is [vout]. Returns None when there are no previewable video ops.
 
     When ``preserve_letterbox`` is True and ``matte`` is a non-trivial content
-    rect, Zoom uses the normal full-frame punch-in then paints black bars back
-    with constant-pixel ``drawbox`` (expression drawbox after scale breaks libmpv).
+    rect, Zoom locks the viewport to that matte and scales it into the picture
+    window on a black frame. The bars stay black, and the whole viewport stays
+    visible. Painting the bars over a full-frame scale hides the top and bottom
+    of the box the user drew.
 
     ``time_window`` (start_s, end_s) keeps only segments that overlap that range.
     Preview uses a playhead-centered window so distant blur/pixelate chains are
@@ -357,20 +371,30 @@ def _build_effect_filters(
         return f"[{src_pad}]{crop},{effect}[{fx_pad}];"
 
     if op.type == OperationType.ZOOM:
-        # Punch-in: crop the viewport, then scale back to the source frame size.
+        # Punch-in: crop the viewport, then scale it to the frame it should fill.
         units = _animated_box_crop_units(op, start, end, opts=compile_opts)
         if units is None or crop is None:
             return f"[{src_pad}]null[{fx_pad}];"
+        window = _matte_pixel_window(
+            _zoom_matte(compile_opts),
+            compile_opts.frame_width,
+            compile_opts.frame_height,
+        )
+        if window is not None:
+            # Fit the whole viewport into the active picture. Bars stay the
+            # black around that window instead of a mask over the punch-in.
+            left, top, matte_w, matte_h = window
+            black_pad = f"{fx_pad}k"
+            win_pad = f"{fx_pad}w"
+            return (
+                f"[{src_pad}]split=2[{black_pad}s][{win_pad}s];"
+                f"[{black_pad}s]drawbox=0:0:iw:ih:black:t=fill[{black_pad}];"
+                f"[{win_pad}s]{crop},scale={matte_w}:{matte_h}[{win_pad}];"
+                f"[{black_pad}][{win_pad}]overlay=x={left}:y={top}[{fx_pad}];"
+            )
         _x_u, _y_u, w_u, h_u = units
         # After crop, iw/ih are the crop size; divide by normalized box size → full frame.
         scale_up = f"scale='max(2,iw/max(0.01,({w_u})))':'max(2,ih/max(0.01,({h_u})))'"
-        bars = _letterbox_bar_filters(
-            compile_opts.active_matte(),
-            frame_width=compile_opts.frame_width,
-            frame_height=compile_opts.frame_height,
-        )
-        if bars:
-            return f"[{src_pad}]{crop},{scale_up},{bars}[{fx_pad}];"
         return f"[{src_pad}]{crop},{scale_up}[{fx_pad}];"
 
     if op.type == OperationType.CROP:
@@ -396,38 +420,32 @@ def _build_effect_filters(
     return f"[{src_pad}]null[{fx_pad}];"
 
 
-def _letterbox_bar_filters(
+def _matte_pixel_window(
     matte: dict[str, float] | None,
-    *,
-    frame_width: int = 0,
-    frame_height: int = 0,
-) -> str:
-    """Paint letterbox/pillarbox bars with constant pixel drawbox (mpv-safe).
-
-    Expression-based drawbox after ``scale`` collapses lavfi output to a tiny
-    corner tile under libmpv. Positional ``drawbox=0:0:iw:N:black:t=fill`` matches
-    the form already used by blank/cover.
-    """
+    frame_width: int,
+    frame_height: int,
+) -> tuple[int, int, int, int] | None:
+    """Pixel rect of the active picture: ``(x, y, width, height)``."""
     if matte is None or frame_width < 2 or frame_height < 2:
-        return ""
+        return None
     mx = max(0.0, min(1.0, float(matte["x"])))
     my = max(0.0, min(1.0, float(matte["y"])))
     mw = max(0.0, min(1.0 - mx, float(matte["width"])))
     mh = max(0.0, min(1.0 - my, float(matte["height"])))
-    parts: list[str] = []
-    top_px = int(frame_height * my)
-    if top_px >= 2:
-        parts.append(f"drawbox=0:0:iw:{top_px}:black:t=fill")
-    bottom_y = int(frame_height * (my + mh))
-    if bottom_y <= frame_height - 2:
-        parts.append(f"drawbox=0:{bottom_y}:iw:ih:black:t=fill")
-    left_px = int(frame_width * mx)
-    if left_px >= 2:
-        parts.append(f"drawbox=0:0:{left_px}:ih:black:t=fill")
-    right_x = int(frame_width * (mx + mw))
-    if right_x <= frame_width - 2:
-        parts.append(f"drawbox={right_x}:0:iw:ih:black:t=fill")
-    return ",".join(parts)
+    left = int(frame_width * mx)
+    top = int(frame_height * my)
+    right = int(frame_width * (mx + mw))
+    bottom = int(frame_height * (my + mh))
+    width = right - left
+    height = bottom - top
+    if width < 2 or height < 2:
+        return None
+    # Even sizes keep the scale yuv420-friendly without shifting the origin.
+    width -= width % 2
+    height -= height % 2
+    if width < 2 or height < 2:
+        return None
+    return left, top, width, height
 
 
 def _crop_overlay_x(

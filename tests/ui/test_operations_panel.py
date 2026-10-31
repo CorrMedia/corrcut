@@ -354,6 +354,48 @@ def test_follow_playhead_keeps_overlapping_selection(qtbot) -> None:
     assert panel._list.current_row() == panel._row_for_op_id(second.id)
 
 
+def test_clicking_the_next_edit_survives_the_gap_and_a_stale_preview(qtbot) -> None:
+    """A later edit that starts under 1.5s after the previous one must stay selected.
+
+    The preview clock often reports the edit you just left, or a frame in the
+    gap, before the seek to the clicked row arrives.
+    """
+    panel = OperationsPanel()
+    qtbot.addWidget(panel)
+    earlier = Operation.create(
+        OperationType.MUTE,
+        0,
+        ["FC"],
+        TimePoint(Fraction(20971, 1000)),
+        TimePoint(Fraction(21637, 1000)),
+    )
+    later = Operation.create(
+        OperationType.MUTE,
+        0,
+        ["FC"],
+        TimePoint(Fraction(21915, 1000)),
+        TimePoint(Fraction(22468, 1000)),
+    )
+    _load_51(panel, [earlier, later])
+    panel.select_operation(earlier.id, emit_selection_changed=False)
+    panel._list.select_row(panel._row_for_op_id(later.id))
+    assert panel._current_id == later.id
+
+    gap = 21.8
+    with qtbot.assertNotEmitted(panel.selection_changed):
+        panel.follow_playhead(float(earlier.time_range.start.seconds) + 0.2, from_preview=True)
+        panel.follow_playhead(gap, from_preview=True)
+    assert panel._current_id == later.id
+    assert panel._list.current_row() == panel._row_for_op_id(later.id)
+
+    panel._selection_hold_until = 0.0
+    panel.follow_playhead(gap, from_preview=True)
+    assert panel._current_id == later.id
+
+    panel.follow_playhead(21.2, from_preview=True)
+    assert panel._current_id == earlier.id
+
+
 def test_follow_playhead_keeps_visible_row_in_place(qtbot) -> None:
     """A click seeks the playhead, which follows the same row. Do not center it."""
     panel = OperationsPanel()

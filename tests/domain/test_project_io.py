@@ -160,6 +160,48 @@ def test_scene_cut_cache_matches_fingerprint() -> None:
     assert not cache.matches(fp, threshold=0.3)
 
 
+def test_unknown_replace_operation_loads_and_round_trips(tmp_path: Path) -> None:
+    known = Operation.create(
+        OperationType.MUTE,
+        1,
+        ["FC"],
+        TimePoint(Fraction(1, 1)),
+        TimePoint(Fraction(2, 1)),
+    ).to_json()
+    replace_op = {
+        "id": "legacy-replace",
+        "type": "replace",
+        "scope": {"stream_index": 1, "channels": ["FC"]},
+        "time_range": {
+            "start": {"seconds": "4"},
+            "end": {"seconds": "5"},
+        },
+        "params": {"with": "tone"},
+    }
+    project = Project.from_json(
+        {
+            "project_version": 2,
+            "source_files": [],
+            "tracks": [],
+            "operations": [replace_op, known],
+        }
+    )
+    assert len(project.operations) == 1
+    assert project.operations[0].type == OperationType.MUTE
+    assert project.unrecognized_operations == [replace_op]
+    notice = project.unsupported_edits_message()
+    assert notice is not None
+    assert "replace" in notice
+
+    path = tmp_path / "legacy.corrcut"
+    save_project(project, path)
+    loaded = load_project(path)
+    assert len(loaded.operations) == 1
+    assert loaded.operations[0].type == OperationType.MUTE
+    assert loaded.unrecognized_operations == [replace_op]
+    assert Project().unsupported_edits_message() is None
+
+
 def test_save_project_keeps_previous_file_when_replace_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

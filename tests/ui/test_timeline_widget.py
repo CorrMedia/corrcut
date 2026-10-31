@@ -21,6 +21,7 @@ from corrcut.ui.timeline.timeline_lanes import (
     RULER_HEIGHT,
     SCENE_HEIGHT,
     audio_lane_mid_y,
+    audio_top_for,
     video_lane_mid_y,
 )
 from corrcut.ui.timeline.timeline_mode import TimelineMode
@@ -137,6 +138,22 @@ def _view_mouse(
     )
 
 
+def test_sync_operations_labels_region_with_what_it_filters() -> None:
+    op = _mute_op(2.0, 5.0)
+    op.categories = ["word_fuck"]
+    op.description = "opening line"
+    timeline = _shown_timeline(op)
+    item = timeline._regions[op.id]
+    assert item.display_label() == "Mute · f*ck, opening line"
+    assert "f*ck" in item.toolTip()
+
+    op.categories = ["other"]
+    op.description = None
+    timeline.sync_operations([op])
+    assert item.display_label() == "Mute"
+    assert item.toolTip() == ""
+
+
 def test_disabled_operation_stays_on_timeline_at_lower_opacity() -> None:
     op = _mute_op(2.0, 5.0)
     timeline = _shown_timeline(op)
@@ -146,6 +163,25 @@ def test_disabled_operation_stays_on_timeline_at_lower_opacity() -> None:
     item = timeline._regions[op.id]
     assert item.brush().color().alpha() < enabled_alpha
     assert item.pen().style() == Qt.PenStyle.DashLine
+
+
+def test_right_click_on_region_requests_a_context_menu() -> None:
+    op = _mute_op(2.0, 5.0)
+    timeline = _shown_timeline(op)
+    requested: list[str] = []
+    timeline.operation_context_menu_requested.connect(lambda op_id, _pos: requested.append(op_id))
+    pos = _viewport_pos(timeline, 3.0)
+    timeline.mousePressEvent(
+        _view_mouse(
+            QEvent.Type.MouseButtonPress,
+            pos,
+            button=Qt.MouseButton.RightButton,
+            buttons=Qt.MouseButton.RightButton,
+        )
+    )
+    assert requested == [op.id]
+    assert timeline.selected_operation_id() == op.id
+    assert timeline._right_drag_start_s is None
 
 
 def test_keyboard_nudge_slides_selected_region() -> None:
@@ -591,32 +627,51 @@ def _blur_op(start_s: float, end_s: float) -> Operation:
     )
 
 
-def test_alt_click_cycles_overlapping_same_lane_regions() -> None:
+def test_overlapping_visuals_stack_on_the_video_track() -> None:
     first = _cover_op(2.0, 5.0)
     second = _blur_op(2.0, 5.0)
     timeline = _shown_timeline([first, second])
-    pos = _viewport_pos(timeline, 3.5, scene_y=video_lane_mid_y())
+    cover = timeline._regions[first.id].rect()
+    blur = timeline._regions[second.id].rect()
+    assert cover.bottom() < blur.top()
+    assert blur.bottom() < audio_top_for(LANE_HEIGHT)
 
-    timeline.mousePressEvent(_view_mouse(QEvent.Type.MouseButtonPress, pos))
-    first_pick = timeline.selected_operation_id()
-    assert first_pick in {first.id, second.id}
+    top_pos = _viewport_pos(timeline, 3.5, scene_y=cover.center().y())
+    timeline.mousePressEvent(_view_mouse(QEvent.Type.MouseButtonPress, top_pos))
+    assert timeline.selected_operation_id() == first.id
 
-    alt_press = QMouseEvent(
-        QEvent.Type.MouseButtonPress,
-        pos,
-        pos,
-        QPointF(),
-        Qt.MouseButton.LeftButton,
-        Qt.MouseButton.LeftButton,
-        Qt.KeyboardModifier.AltModifier,
+    bottom_pos = _viewport_pos(timeline, 3.5, scene_y=blur.center().y())
+    timeline.mousePressEvent(_view_mouse(QEvent.Type.MouseButtonPress, bottom_pos))
+    assert timeline.selected_operation_id() == second.id
+
+
+def _skip_op(start_s: float, end_s: float) -> Operation:
+    return Operation.create(
+        OperationType.SKIP,
+        -1,
+        [],
+        TimePoint.from_seconds_float(start_s, 48000),
+        TimePoint.from_seconds_float(end_s, 48000),
     )
-    timeline.mousePressEvent(alt_press)
-    second_pick = timeline.selected_operation_id()
-    assert second_pick in {first.id, second.id}
-    assert second_pick != first_pick
 
-    timeline.mousePressEvent(alt_press)
-    assert timeline.selected_operation_id() == first_pick
+
+def test_skip_and_cover_stack_with_skip_extending_over_audio() -> None:
+    skip = _skip_op(2.0, 5.0)
+    cover = _cover_op(2.0, 5.0)
+    timeline = _shown_timeline([skip, cover])
+    cover_rect = timeline._regions[cover.id].rect()
+    skip_rect = timeline._regions[skip.id].rect()
+    assert cover_rect.bottom() <= skip_rect.top() + 0.1
+    assert cover_rect.bottom() < audio_top_for(LANE_HEIGHT)
+    assert skip_rect.bottom() > audio_top_for(LANE_HEIGHT)
+
+    cover_pos = _viewport_pos(timeline, 3.5, scene_y=cover_rect.center().y())
+    timeline.mousePressEvent(_view_mouse(QEvent.Type.MouseButtonPress, cover_pos))
+    assert timeline.selected_operation_id() == cover.id
+
+    audio_pos = _viewport_pos(timeline, 3.5, scene_y=audio_lane_mid_y())
+    timeline.mousePressEvent(_view_mouse(QEvent.Type.MouseButtonPress, audio_pos))
+    assert timeline.selected_operation_id() == skip.id
 
 
 def test_ruler_click_seeks_and_does_not_create_region() -> None:

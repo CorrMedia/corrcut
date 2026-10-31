@@ -95,3 +95,46 @@ def test_reload_media_with_filters_wires_duration_handler() -> None:
     fake_backend.duration_changed.connect.assert_called_once()
     fake_backend.load.assert_called_once_with(media_path)
     panel.close()
+
+
+def test_save_dialog_reload_keeps_audio_output_device() -> None:
+    """Windows save dialogs destroy mpv. The chosen output must be applied again."""
+    panel = PreviewPanel()
+    panel._project = _sample_project(Path(__file__))
+    panel._audio_output_device = "wasapi/speakers"
+    backend = _mock_preview_backend()
+    panel._backend = backend
+    panel._sync_generation = 3
+
+    panel._finish_media_load(3)
+
+    backend.set_audio_device.assert_called_with("wasapi/speakers")
+    panel.close()
+
+
+def test_unmount_remembers_audio_output_device() -> None:
+    panel = PreviewPanel()
+    backend = _mock_preview_backend()
+    backend.current_audio_device.return_value = "wasapi/speakers"
+    panel._backend = backend
+    panel._mpv_widget = MagicMock()
+    panel._shutdown_embedded_player = lambda **_kwargs: None  # type: ignore[method-assign]
+    panel._remove_video_widget = lambda: None  # type: ignore[method-assign]
+
+    panel.unmount_mpv_embed()
+
+    assert panel._audio_output_device == "wasapi/speakers"
+    panel.close()
+
+
+def test_capture_does_not_replace_chosen_device_with_auto() -> None:
+    panel = PreviewPanel()
+    backend = _mock_preview_backend()
+    backend.current_audio_device.return_value = "auto"
+    panel._backend = backend
+    panel._audio_output_device = "wasapi/speakers"
+
+    panel._capture_audio_output_device()
+
+    assert panel._audio_output_device == "wasapi/speakers"
+    panel.close()

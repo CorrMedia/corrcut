@@ -49,6 +49,8 @@ class EditorSubtitlesMixin:
             return
         self._subtitles_panel.load_project(self._project)
         self._preview_panel.sync_subtitle_overlay()
+        cues, language = self._category_guess_inputs()
+        self._operations_panel.set_subtitle_cues(cues, language=language)
 
     def _ingest_subtitles_on_load(self) -> None:
         if self._project is None or self._project.source is None:
@@ -888,7 +890,9 @@ class EditorSubtitlesMixin:
             return
         self._subtitles_panel.follow_playhead(seconds)
 
-    def _sync_dock_tables_to_playhead(self, seconds: float) -> None:
+    def _sync_dock_tables_to_playhead(
+        self, seconds: float, *, from_preview: bool = False
+    ) -> None:
         self._sync_subtitles_to_playhead(seconds)
         self._suggestions_panel.follow_playhead(seconds)
-        self._operations_panel.follow_playhead(seconds)
+        self._operations_panel.follow_playhead(seconds, from_preview=from_preview)

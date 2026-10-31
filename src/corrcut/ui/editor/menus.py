@@ -244,6 +244,23 @@ class EditorMenusMixin:
         self._undo_action.setEnabled(False)
         self._redo_action.setEnabled(False)
         edit_menu.addSeparator()
+        self._copy_region_action = self._add_menu_action(
+            edit_menu,
+            "Cop&y region",
+            self._copy_selected_region,
+            shortcut=QKeySequence(QKeySequence.StandardKey.Copy),
+        )
+        self._copy_region_action.setEnabled(False)
+        self._copy_region_action.setStatusTip("Copy the selected timeline region")
+        self._paste_region_action = self._add_menu_action(
+            edit_menu,
+            "Paste regio&n",
+            self._paste_region,
+            shortcut=QKeySequence(QKeySequence.StandardKey.Paste),
+        )
+        self._paste_region_action.setEnabled(False)
+        self._paste_region_action.setStatusTip("Paste the copied region at the playhead")
+        edit_menu.addSeparator()
         self._timeline_tool_actions: list[QAction] = []
         for label, slot, shortcut in (
             ("&Deselect", self._apply_select_tool, "V"),

@@ -46,6 +46,11 @@ def test_suggestion_word_drops_sentence_punctuation() -> None:
     word_item = panel._table.item(0, 2)
     assert word_item is not None
     assert word_item.text() == "well-known"
+
+    panel.load_suggestions([_suggestion(0.0, 1.0, word="-shit-")])
+    word_item = panel._table.item(0, 2)
+    assert word_item is not None
+    assert word_item.text() == "shit"
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
 

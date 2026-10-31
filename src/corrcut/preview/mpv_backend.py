@@ -229,6 +229,7 @@ class MpvPlayerBackend(QObject):
         self._audio_tracks_cache: list[dict[str, Any]] | None = None
         self._cached_time_pos = 0.0
         self._playback_rate = 1.0
+        self._audio_output_device: str | None = None
         self._reverse_warned = False
 
     def create(self, win_id: int) -> None:
@@ -264,6 +265,7 @@ class MpvPlayerBackend(QObject):
         self._mpv.observe_property("duration", self._on_duration)
         self._mpv.observe_property("pause", self._on_pause)
         self._mpv.observe_property("track-list", self._on_track_list)
+        self._apply_audio_output_device()
         if self._pending_load_path is not None:
             pending = self._pending_load_path
             self._pending_load_path = None
@@ -304,8 +306,9 @@ class MpvPlayerBackend(QObject):
         self._cached_time_pos = 0.0
         self._mpv.command_async("loadfile", str(path.resolve()), "replace")
         self._mpv.pause = True
-        # loadfile resets speed and direction back to the defaults.
+        # loadfile resets speed, direction, and the audio output device.
         self._apply_playback_rate()
+        self._apply_audio_output_device()
         # Subtitles are applied after media is ready (sid=auto can block ~10s on large files).
 
     def ingest_track_list(self, track_list: Any) -> None:
@@ -395,6 +398,8 @@ class MpvPlayerBackend(QObject):
             ffmpeg_stream_index,
             audio_ordinal,
         )
+        # Switching aid reinitializes the audio output and drops audio-device.
+        self._apply_audio_output_device()
         return True
 
     def set_lavfi_complex(self, graph: str | None) -> None:
@@ -432,6 +437,8 @@ class MpvPlayerBackend(QObject):
                 self._mpv.lavfi_complex = ""
             except Exception:
                 logger.debug("Failed clearing lavfi-complex after error", exc_info=True)
+        # Rebuilding the filter graph reinitializes the audio output.
+        self._apply_audio_output_device()
 
     def audio_devices(self) -> list[tuple[str, str]]:
         """Return [(name, description)] for mpv audio outputs."""
@@ -456,12 +463,41 @@ class MpvPlayerBackend(QObject):
         return str(value)
 
     def set_audio_device(self, device_name: str) -> bool:
-        if self._mpv is None:
+        """Remember *device_name* and apply it when an mpv instance exists.
+
+        File loads, audio-track changes, and lavfi rebuilds reinitialize the
+        output and drop the property back to ``auto``. The remembered name is
+        applied again after those events.
+        """
+        cleaned = device_name.strip()
+        if not cleaned:
+            self._audio_output_device = None
             return False
+        if self._mpv is None:
+            self._audio_output_device = cleaned
+            return True
+        if not self._write_audio_output_device(cleaned):
+            return False
+        self._audio_output_device = cleaned
+        return True
+
+    def _apply_audio_output_device(self) -> bool:
+        name = self._audio_output_device
+        if not name or self._mpv is None:
+            return bool(name)
+        return self._write_audio_output_device(name)
+
+    def _write_audio_output_device(self, name: str) -> bool:
         try:
-            self._mpv.audio_device = device_name
+            current = str(getattr(self._mpv, "audio_device", "") or "")
         except Exception:
-            logger.exception("Failed setting mpv audio_device=%s", device_name)
+            current = ""
+        if current == name:
+            return True
+        try:
+            self._mpv.audio_device = name
+        except Exception:
+            logger.exception("Failed setting mpv audio_device=%s", name)
             return False
         return True
 

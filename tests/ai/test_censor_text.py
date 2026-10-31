@@ -33,6 +33,12 @@ def test_censor_text_replaces_shitting() -> None:
     assert "***" in result
 
 
+def test_censor_text_replaces_shittin() -> None:
+    result = censor_text("He was shittin himself", replacement="***")
+    assert "shittin" not in result.lower()
+    assert "***" in result
+
+
 def test_censor_text_replaces_bitching() -> None:
     result = censor_text("That ride was bitching", replacement="***")
     assert "bitching" not in result.lower()

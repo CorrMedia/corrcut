@@ -37,6 +37,8 @@ def _simple_stems(word: str) -> set[str]:
     if word.endswith("ing") and len(word) > 5:
         forms.add(word[:-3])
         forms.add(word[:-3] + "e")
+        # Spoken clipping drops the g: shitting -> shittin, fucking -> fuckin.
+        forms.add(word[:-1])
     if word.endswith("ed") and len(word) > 4:
         forms.add(word[:-2])
         forms.add(word[:-1])
