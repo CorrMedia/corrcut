@@ -29,18 +29,19 @@ See [MOVIE_EDITOR_MASTER_BLUEPRINT.md](MOVIE_EDITOR_MASTER_BLUEPRINT.md) for arc
 ## Requirements
 
 - Python 3.12 or 3.13 (3.14 is not supported — required for PaddleOCR bitmap subtitles)
-- [FFmpeg](https://ffmpeg.org/) (`ffmpeg`, `ffprobe`) — bundled with the app (Windows)
-- [MKVToolNix](https://mkvtoolnix.download/) (`mkvextract`, optional `mkvmerge` identify) — bundled for DVD/VobSub OCR
+- [FFmpeg](https://ffmpeg.org/) (`ffmpeg`, `ffprobe`) and [MKVToolNix](https://mkvtoolnix.download/) (`mkvmerge`, `mkvextract`) — fetched by the setup script below; the Windows installer bundles them for end users
 
 ## Setup
 
+Install Python 3.12 or 3.13 first if neither `py -3.13` nor `py -3.12` works. Then, from the repo root:
+
 ```powershell
-.\scripts\install-ocr.ps1
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[dev,preview,ai]"
+.\scripts\setup-dev.ps1
 ```
 
-The OCR script creates `.venv` with Python 3.12/3.13, installs `[ocr]`, and PaddlePaddle. It picks the GPU build from the NVIDIA card: CUDA 11.8 for GTX 10-series and other cards below compute capability 8.0, CUDA 12.6 for newer cards. Otherwise it installs the CPU build. Do not install both — they conflict. The full CUDA toolkit is not required. If the installed GPU build still cannot read a test line, bitmap OCR stays on the CPU and the convert progress line says `cpu`.
+That downloads the same pinned FFmpeg and MKVToolNix builds the installer uses into `src\corrcut\resources\` when those executables are not already there, creates `.venv`, and installs the editor. It skips a download when the executables are already in place.
+
+The setup runs `scripts\install-ocr.ps1`, which installs PaddlePaddle. It picks the GPU build from the NVIDIA card: CUDA 11.8 for GTX 10-series and other cards below compute capability 8.0, CUDA 12.6 for newer cards. Otherwise it installs the CPU build. Do not install both — they conflict. The full CUDA toolkit is not required. If the installed GPU build still cannot read a test line, bitmap OCR stays on the CPU and the convert progress line says `cpu`.
 
 Optional: run AI in a **separate venv** and point the app at it:
 
@@ -48,19 +49,14 @@ Optional: run AI in a **separate venv** and point the app at it:
 $env:CORRCUT_AI_PYTHON = "C:\path\to\ai-venv\Scripts\python.exe"
 ```
 
-On **Windows**, the first launch downloads a pinned `libmpv` build into `~/.corrcut/cache/` (no separate mpv install). Place bundled tools under:
+On **Windows**, the first launch downloads a pinned `libmpv` build into `~/.corrcut/cache/` (no separate mpv install). You can also place `libmpv-2.dll` in `src/corrcut/resources/libmpv/win-amd64/` for offline use. If you already have [mpv](https://mpv.io/installation/) on `PATH`, that copy is used instead.
 
-- `src/corrcut/resources/ffmpeg/win-amd64/` — `ffmpeg.exe`, `ffprobe.exe`
-- `src/corrcut/resources/mkvtoolnix/win-amd64/` — `mkvmerge.exe`
-
-See each folder's README. Override all tools with `CORRCUT_TOOLS_DIR` pointing at a directory containing those executables.
-You can also place `libmpv-2.dll` in `src/corrcut/resources/libmpv/win-amd64/` for offline use.
-If you already have [mpv](https://mpv.io/installation/) on `PATH`, that copy is used instead.
+`CORRCUT_TOOLS_DIR` can point at a directory that already contains `ffmpeg.exe`, `ffprobe.exe`, `mkvmerge.exe`, and `mkvextract.exe` if you do not want them copied into the repo.
 
 Verify external tools:
 
 ```powershell
-python -m corrcut --check-tools
+.\.venv\Scripts\python.exe -m corrcut --check-tools
 ```
 
 ## Run (Phase 3 editor)

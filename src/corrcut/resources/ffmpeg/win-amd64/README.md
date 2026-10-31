@@ -7,8 +7,9 @@ Expected filenames:
 These files are intentionally not committed to git. Include them in your release
 artifact/installer so end users do not need a separate FFmpeg install.
 
-The installer downloads a pinned FFmpeg 8.1 GPL zip when this folder is empty.
-The URL is `$FfmpegUrl` in `scripts/build-windows-release.ps1`. Update
+`scripts\setup-dev.ps1` downloads the pinned build into this folder for a
+source checkout. The installer downloads the same zip when this folder is empty.
+The URL is `$FfmpegUrl` in `scripts/pinned-tools.ps1`. Update
 `corrcut.config.MIN_FFMPEG_VERSION` / `MIN_FFPROBE_VERSION` when you
 bump that pin.
 
