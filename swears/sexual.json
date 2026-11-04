@@ -155,7 +155,11 @@
 		"key": "dick",
 		"language": "en-US",
 		"filter_constituents": false,
-		"plural": true
+		"plural": true,
+		"forms": [
+			"dickhead",
+			"dickwad"
+		]
 	},
 	{
 		"key": "dildo",

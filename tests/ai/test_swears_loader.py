@@ -49,6 +49,13 @@ def test_expansion_shittin_maps_to_shit() -> None:
     assert match.term == "shit"
 
 
+def test_expansion_shitless_maps_to_shit() -> None:
+    lex = ProfanityLexicon.from_swears_dir(repo_swears_dir())
+    match = lex.match("shitless")
+    assert match is not None
+    assert match.term == "shit"
+
+
 def test_expansion_bitching_maps_to_bitch() -> None:
     lex = ProfanityLexicon.from_swears_dir(repo_swears_dir())
     match = lex.match("bitching")
@@ -63,6 +70,13 @@ def test_expansion_bitchin_maps_to_bitch() -> None:
     assert match.term == "bitch"
 
 
+def test_expansion_bitchen_maps_to_bitch() -> None:
+    lex = ProfanityLexicon.from_swears_dir(repo_swears_dir())
+    match = lex.match("bitchen")
+    assert match is not None
+    assert match.term == "bitch"
+
+
 def test_expansion_bullshitting_maps_to_bullshit() -> None:
     lex = ProfanityLexicon.from_swears_dir(repo_swears_dir())
     match = lex.match("bullshitting")
@@ -70,7 +84,25 @@ def test_expansion_bullshitting_maps_to_bullshit() -> None:
     assert match.term == "bullshit"
 
 
-def test_exception_blocks_token_sequence() -> None:
+def test_caption_spellings_map_to_canonical() -> None:
+    lex = ProfanityLexicon.from_swears_dir(repo_swears_dir())
+    expected = {
+        "dammit": "damn",
+        "damnit": "damn",
+        "sumbitch": "bitch",
+        "sonuvabitch": "bitch",
+        "shitfaced": "shit",
+        "shitload": "shit",
+        "shitstorm": "shit",
+        "dickhead": "dick",
+        "dickwad": "dick",
+        "effing": "fuck",
+        "effin": "fuck",
+    }
+    for token, term in expected.items():
+        match = lex.match(token)
+        assert match is not None, token
+        assert match.term == term, token
     lex = ProfanityLexicon.from_swears_dir(repo_swears_dir())
     norms = [normalize_token(w) for w in ["he", "hit", "the", "golf", "balls"]]
     idx = norms.index("balls")

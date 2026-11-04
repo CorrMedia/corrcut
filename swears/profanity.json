@@ -50,6 +50,8 @@
 		"plural": true,
 		"forms": [
 			"sonofabitch",
+			"sumbitch",
+			"sonuvabitch",
 			"bitchy",
 			"bitches",
 			"bitching",
@@ -101,6 +103,10 @@
 		"language": "en-US",
 		"filter_constituents": true,
 		"plural": true,
+		"forms": [
+			"dammit",
+			"damnit"
+		],
 		"phrases": [
 			{
 				"text": "damn it",
@@ -119,6 +125,10 @@
 		"language": "en-US",
 		"filter_constituents": true,
 		"plural": true,
+		"forms": [
+			"effing",
+			"effin"
+		],
 		"phrases": [
 			{
 				"text": "fuck it",
@@ -206,6 +216,10 @@
 		"forms": [
 			"shitty",
 			"shitting",
+			"shitless",
+			"shitfaced",
+			"shitload",
+			"shitstorm",
 			"shithead",
 			"dipshit",
 			"horseshit",

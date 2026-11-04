@@ -39,6 +39,12 @@ def test_censor_text_replaces_shittin() -> None:
     assert "***" in result
 
 
+def test_censor_text_replaces_shitless() -> None:
+    result = censor_text("He was scared shitless", replacement="***")
+    assert "shitless" not in result.lower()
+    assert "***" in result
+
+
 def test_censor_text_replaces_bitching() -> None:
     result = censor_text("That ride was bitching", replacement="***")
     assert "bitching" not in result.lower()
@@ -48,6 +54,23 @@ def test_censor_text_replaces_bitching() -> None:
 def test_censor_text_replaces_bitchin() -> None:
     result = censor_text("That ride was bitchin", replacement="***")
     assert "bitchin" not in result.lower()
+    assert "***" in result
+
+
+def test_censor_text_replaces_bitchen() -> None:
+    result = censor_text("That ride was bitchen", replacement="***")
+    assert "bitchen" not in result.lower()
+    assert "***" in result
+
+
+def test_censor_text_replaces_caption_spellings() -> None:
+    line = (
+        "dammit damnit sumbitch sonuvabitch "
+        "shitfaced shitload shitstorm dickhead dickwad effing effin"
+    )
+    result = censor_text(line, replacement="***")
+    for word in line.split():
+        assert word not in result.lower()
     assert "***" in result
 
 
