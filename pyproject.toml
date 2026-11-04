@@ -1,6 +1,6 @@
 [project]
 name = "corrcut"
-version = "0.1.2"
+version = "0.1.3"
 description = "CorrCUT writes CorrMedia playback sidecars (corr.json) for private home viewing"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"

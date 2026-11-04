@@ -1,6 +1,6 @@
 ; Inno Setup script. scripts/build-windows-release.ps1 stages ..\dist\CorrCUT first.
 
-#define AppVersion "0.1.2"
+#define AppVersion "0.1.3"
 #define SourceDir "..\dist\CorrCUT"
 
 [Setup]

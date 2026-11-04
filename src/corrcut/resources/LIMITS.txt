@@ -1,4 +1,4 @@
-CorrCUT 0.1.2 runs on 64-bit Windows.
+CorrCUT 0.1.3 runs on 64-bit Windows.
 
 Work is saved in a project file (.corrcut) next to the movie. Export writes a corr.json file that CorrMedia applies while the movie plays. This app does not create a new movie file.
 
