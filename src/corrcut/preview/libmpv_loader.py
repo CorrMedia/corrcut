@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 _DLL_NAMES = ("libmpv-2.dll", "mpv-2.dll", "mpv-1.dll")
 
 # Pinned mpv-winbuild dev archive (LGPL). Bump when updating preview stack.
-_LIBMPV_WIN_TAG = "2026-10-02-3186d369f9"
-_LIBMPV_WIN_ARCHIVE = "mpv-dev-lgpl-x86_64-20261002-git-3186d369f9.7z"
+_LIBMPV_WIN_TAG = "2026-12-11-afd386480c"
+_LIBMPV_WIN_ARCHIVE = "mpv-dev-lgpl-x86_64-20261211-git-afd386480c.7z"
 _7ZR_URL = "https://www.7-zip.org/a/7zr.exe"
 
 _DOWNLOAD_ATTEMPTED = False
