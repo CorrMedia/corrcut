@@ -7,6 +7,7 @@ from typing import Any
 
 from corrcut.ai.transcript import TranscriptWord
 from corrcut.domain.ai_suggestion import AiSuggestion
+from corrcut.domain.picture_scan import PictureScanCache
 from corrcut.domain.time_point import TimePoint
 
 
@@ -14,6 +15,11 @@ from corrcut.domain.time_point import TimePoint
 class DetectionResult:
     suggestions: list[AiSuggestion]
     whisper_words: tuple[TranscriptWord, ...] = ()
+    ocr_cues: tuple[dict[str, Any], ...] = ()
+    ocr_stream_index: int | None = None
+    ocr_error: str | None = None
+    picture_scan: PictureScanCache | None = None
+    picture_scan_reused: bool = False
 
     def whisper_words_to_json(self) -> list[dict[str, Any]]:
         return [

@@ -20,6 +20,14 @@ class DetectionSource(StrEnum):
     WHISPER = "whisper"
     SUBTITLE = "subtitle"
     BOTH = "both"
+    PICTURE = "picture"
+
+
+PICTURE_ACTIONS = frozenset({"cover", "blur", "pixelate"})
+
+
+def is_picture_suggestion(suggestion: AiSuggestion) -> bool:
+    return suggestion.detection_source == DetectionSource.PICTURE.value
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,11 @@ class DetectionSettings:
     subtitle_stream_index: int | None = None
     subtitle_extra_padding_ms: int = 300
     cross_source_merge_slop_ms: int = 750
+    picture_fps: float = 2.0
+    picture_action: str = "cover"
+    picture_min_score: float = 0.45
+    gore_enabled: bool = True
+    gore_min_score: float = 0.50
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -51,6 +64,11 @@ class DetectionSettings:
             "subtitle_stream_index": self.subtitle_stream_index,
             "subtitle_extra_padding_ms": self.subtitle_extra_padding_ms,
             "cross_source_merge_slop_ms": self.cross_source_merge_slop_ms,
+            "picture_fps": self.picture_fps,
+            "picture_action": self.picture_action,
+            "picture_min_score": self.picture_min_score,
+            "gore_enabled": self.gore_enabled,
+            "gore_min_score": self.gore_min_score,
         }
 
     @classmethod
@@ -68,6 +86,11 @@ class DetectionSettings:
             subtitle_stream_index=int(sub_idx) if sub_idx is not None else None,
             subtitle_extra_padding_ms=int(data.get("subtitle_extra_padding_ms", 300)),
             cross_source_merge_slop_ms=int(data.get("cross_source_merge_slop_ms", 750)),
+            picture_fps=_clamp_float(data.get("picture_fps", 2.0), 0.25, 8.0, 2.0),
+            picture_action=_picture_action(data.get("picture_action")),
+            picture_min_score=_clamp_float(data.get("picture_min_score", 0.45), 0.05, 0.95, 0.45),
+            gore_enabled=bool(data.get("gore_enabled", True)),
+            gore_min_score=_clamp_float(data.get("gore_min_score", 0.50), 0.05, 0.95, 0.50),
         )
 
 
@@ -85,6 +108,11 @@ class AiSuggestion:
     category: str = ""
     detection_source: str = DetectionSource.WHISPER.value
     status: SuggestionStatus = SuggestionStatus.PENDING
+    picture_action: str = ""
+    box: dict[str, float] | None = None
+    # Unpadded span used to pair audio with subtitles. For a subtitle hit this is
+    # the whole cue, because word times inside a cue are interpolated. Not saved.
+    evidence_range: TimeRange | None = None
 
     @classmethod
     def create(
@@ -100,6 +128,9 @@ class AiSuggestion:
         alignment_quality: str,
         category: str = "",
         detection_source: str = DetectionSource.WHISPER.value,
+        picture_action: str = "",
+        box: dict[str, float] | None = None,
+        evidence_range: TimeRange | None = None,
     ) -> AiSuggestion:
         return cls(
             id=str(uuid.uuid4()),
@@ -113,6 +144,9 @@ class AiSuggestion:
             alignment_quality=alignment_quality,
             category=category,
             detection_source=detection_source,
+            picture_action=picture_action,
+            box=dict(box) if box else None,
+            evidence_range=evidence_range,
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -129,6 +163,8 @@ class AiSuggestion:
             "category": self.category,
             "detection_source": self.detection_source,
             "status": self.status.value,
+            "picture_action": self.picture_action,
+            "box": dict(self.box) if self.box else None,
         }
 
     @classmethod
@@ -146,4 +182,37 @@ class AiSuggestion:
             category=str(data.get("category", "")),
             detection_source=str(data.get("detection_source", DetectionSource.WHISPER.value)),
             status=SuggestionStatus(str(data.get("status", SuggestionStatus.PENDING.value))),
+            picture_action=_picture_action(data.get("picture_action"))
+            if data.get("picture_action")
+            else "",
+            box=_box_from_json(data.get("box")),
         )
+
+
+def _picture_action(raw: object) -> str:
+    action = str(raw or "cover").strip().lower()
+    if action not in PICTURE_ACTIONS:
+        return "cover"
+    return action
+
+
+def _clamp_float(raw: object, low: float, high: float, default: float) -> float:
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, value))
+
+
+def _box_from_json(raw: object) -> dict[str, float] | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        box = {key: float(raw[key]) for key in ("x", "y", "width", "height")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    box["x"] = min(1.0, max(0.0, box["x"]))
+    box["y"] = min(1.0, max(0.0, box["y"]))
+    box["width"] = min(1.0 - box["x"], max(0.02, box["width"]))
+    box["height"] = min(1.0 - box["y"], max(0.02, box["height"]))
+    return box

@@ -364,6 +364,11 @@ class EditorMenusMixin:
             self._generate_suggestions_from_menu,
             shortcut=QKeySequence("Ctrl+Shift+G"),
         )
+        self._add_menu_action(
+            ai_menu,
+            "Scan picture for &nudity and gore…",
+            self._scan_picture_from_menu,
+        )
 
     def _build_playback_menu(self) -> None:
         from PySide6.QtCore import Qt

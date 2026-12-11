@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QRegion
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
@@ -40,6 +42,50 @@ def _tool_flags() -> Qt.WindowType:
         Qt.WindowType.Tool
         | Qt.WindowType.FramelessWindowHint
         | Qt.WindowType.WindowDoesNotAcceptFocus
+    )
+
+
+def hide_native_tool_window(widget: QWidget) -> None:
+    """Hide a tool window and its HWND.
+
+    Qt's resize-to-empty leaves the native window at its old size. That HWND is
+    a drop target, so a file dropped on the preview never reaches the editor.
+    """
+    widget.hide()
+    if sys.platform != "win32":
+        return
+    hwnd = int(widget.internalWinId())
+    if not hwnd:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    swp_nomove = 0x0002
+    swp_nozorder = 0x0004
+    swp_noactivate = 0x0010
+    swp_hidewindow = 0x0080
+    user32.ShowWindow(hwnd, 0)
+    user32.SetWindowPos(
+        hwnd,
+        0,
+        0,
+        0,
+        1,
+        1,
+        swp_nomove | swp_nozorder | swp_noactivate | swp_hidewindow,
     )
 
 
@@ -323,6 +369,9 @@ class _GhostLayer(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setStyleSheet("background: transparent;")
+        # Tool windows register their own drop target. Without this, a file
+        # dropped on the ghost is rejected before the editor sees it.
+        self.setAcceptDrops(True)
         self._ghosts: list[dict[str, float]] = []
         self._path: list[dict[str, float]] = []
         self._active: dict[str, float] | None = None
@@ -366,8 +415,7 @@ class _GhostLayer(QWidget):
         self._ghosts = []
         self._path = []
         self._active = None
-        self.hide()
-        self.resize(0, 0)
+        hide_native_tool_window(self)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         if not self._ghosts and len(self._path) < 2:
@@ -484,6 +532,9 @@ class VideoRegionOverlay(QWidget):
         self.setMouseTracking(True)
         self.setStyleSheet("background: transparent;")
         self.setToolTip("Drag inside to move · drag a corner handle to resize")
+        # This tool window covers the picture and has its own drop target.
+        # Accept drops so the editor can open a file when the project is empty.
+        self.setAcceptDrops(True)
 
         self._chrome = QWidget(self)
         self._chrome.setFixedSize(_CHROME_W, _CHROME_H)
@@ -636,12 +687,15 @@ class VideoRegionOverlay(QWidget):
         self._keyframe_count = 1
         self._keyframe_offsets = [0.0]
         self._ghost_layer.clear()
+        # Hide before changing flags. setWindowFlag recreates the HWND and
+        # shows it again when the widget was visible, which leaves a full-size
+        # drop target over the empty preview.
+        self.hide()
         # clearMask() makes the whole host hittable. A dismissed tool window
         # then sits on the caption and swallows double-clicks.
         self._set_input_transparent(True)
         self.setMask(QRegion())
-        self.hide()
-        self.resize(0, 0)
+        hide_native_tool_window(self)
 
     def _set_input_transparent(self, enabled: bool) -> None:
         flag = Qt.WindowType.WindowTransparentForInput
@@ -758,9 +812,9 @@ class VideoRegionOverlay(QWidget):
         region = QRegion()
         if self._chrome.isVisible():
             region = QRegion(self._chrome.geometry())
+        rect = _norm_to_rect(self._content, self._box).adjusted(-4, -4, 4, 4)
+        region = region.united(QRegion(rect.toRect()))
         if self._interactive:
-            rect = _norm_to_rect(self._content, self._box).adjusted(-4, -4, 4, 4)
-            region = region.united(QRegion(rect.toRect()))
             for handle in self._handle_rects(_norm_to_rect(self._content, self._box)).values():
                 region = region.united(QRegion(handle.toRect().adjusted(-1, -1, 1, 1)))
         hole = self._caption_hit_local()

@@ -121,10 +121,10 @@ $python = Join-Path $Root ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) {
     throw "Expected the dev environment at $python"
 }
-Write-Host "Installing editor, preview, and test dependencies..."
-& $python -m pip install -e ".[dev,preview,ai]"
+Write-Host "Installing editor, preview, AI, picture, OCR, and test dependencies..."
+& $python -m pip install -e ".[dev,preview,ai,picture,ocr]"
 if ($LASTEXITCODE -ne 0) {
-    throw "pip install of .[dev,preview,ai] failed"
+    throw "pip install of .[dev,preview,ai,picture,ocr] failed"
 }
 
 Write-Host "Checking bundled tools..."

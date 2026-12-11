@@ -3,6 +3,7 @@
 from corrcut.domain.corr_categories import (
     CATEGORY_IDS,
     OTHER_ID,
+    categories_for_flagged_text,
     categories_for_suggestion,
     category_for_flagged_text,
     censored_profanity_text,
@@ -273,33 +274,46 @@ def test_categories_for_suggestion_prefers_word_leaf() -> None:
     assert categories_for_suggestion() == [OTHER_ID]
 
 
-def test_category_for_flagged_text_follows_edit_kind() -> None:
+def test_category_for_flagged_text_keeps_spoken_and_offers_caption_twin() -> None:
     assert (
         category_for_flagged_text(matched_term="fuck", category="profanity", audio=True)
         == "word_fuck"
     )
     assert (
         category_for_flagged_text(matched_term="fuck", category="profanity", audio=False)
-        == "word_caption_fuck"
+        == "word_fuck"
     )
-    assert (
-        category_for_flagged_text(matched_term="asshole", category="profanity", audio=False)
-        == "word_caption_other"
-    )
-    assert (
-        category_for_flagged_text(matched_term="jackass", category="profanity", audio=False)
-        == "word_caption_other"
-    )
+    assert categories_for_flagged_text(
+        matched_term="fuck",
+        category="profanity",
+        audio=False,
+        on_screen=True,
+    ) == ["word_fuck", "word_caption_fuck"]
+    assert categories_for_flagged_text(
+        matched_term="asshole",
+        category="profanity",
+        audio=False,
+        on_screen=True,
+    ) == ["word_asshole"]
+    assert categories_for_flagged_text(
+        matched_term="jackass",
+        category="profanity",
+        audio=False,
+        on_screen=True,
+    ) == ["word_jackass"]
     assert (
         category_for_flagged_text(matched_term="goof", category="childish", audio=True)
         == "childish_language"
     )
-    assert (
-        category_for_flagged_text(matched_term="goof", category="childish", audio=False)
-        == "word_caption_other"
-    )
+    assert categories_for_flagged_text(
+        matched_term="goof",
+        category="childish",
+        audio=False,
+        on_screen=True,
+    ) == ["childish_language"]
     assert category_for_flagged_text(audio=True) is None
     assert category_for_flagged_text(audio=False) is None
+    assert categories_for_flagged_text(audio=False, on_screen=True) == []
 
 
 def test_match_muted_word_compounds_and_inflections() -> None:

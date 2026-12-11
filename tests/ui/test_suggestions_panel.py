@@ -6,7 +6,7 @@ from fractions import Fraction
 
 from PySide6.QtWidgets import QApplication
 
-from corrcut.domain.ai_suggestion import AiSuggestion, SuggestionStatus
+from corrcut.domain.ai_suggestion import AiSuggestion, DetectionSource, SuggestionStatus
 from corrcut.domain.operation import TimeRange
 from corrcut.domain.time_point import TimePoint
 from corrcut.ui.suggestions_panel import SuggestionsPanel
@@ -180,6 +180,7 @@ def test_busy_keeps_review_controls_and_shows_banner() -> None:
     panel.set_busy(True)
 
     assert not panel._generate_btn.isEnabled()
+    assert not panel._picture_btn.isEnabled()
     assert panel._filter_btn.isEnabled()
     assert panel._settings_btn.isEnabled()
     assert panel._table.isEnabled()
@@ -197,3 +198,44 @@ def test_busy_keeps_review_controls_and_shows_banner() -> None:
 
     panel.hide_job_banner()
     assert panel._job_banner.isHidden()
+
+
+def test_picture_rows_filter_by_kind() -> None:
+    panel = SuggestionsPanel()
+    spoken = _suggestion(0.0, 1.0, word="damn")
+    picture = _suggestion(2.0, 3.0, word="Female Nudity")
+    picture.detection_source = DetectionSource.PICTURE.value
+    picture.category = "female_nudity"
+    picture.transcript_phrase = "FEMALE_BREAST_EXPOSED"
+    panel.load_suggestions([spoken, picture])
+    assert panel._table.rowCount() == 2
+    assert panel._table.item(1, 4).text() == "Picture"
+    assert panel._table.item(1, 3).text() == "Nudity & Immodesty"
+
+    panel._kind_combo.setCurrentText("Picture")
+    assert panel._table.rowCount() == 1
+    assert panel._table.item(0, 2).text() == "Female Nudity"
+
+    panel._kind_combo.setCurrentText("Language")
+    assert panel._table.rowCount() == 1
+    assert panel._table.item(0, 2).text() == "damn"
+
+
+def test_settings_cache_buttons_clear_one_target() -> None:
+    panel = SuggestionsPanel()
+    seen: list[str] = []
+
+    def _clear(target: str) -> str:
+        seen.append(target)
+        return f"cleared {target}"
+
+    panel.set_picture_cache_clear(_clear)
+    panel._clear_cache_btn.click()
+    panel._clear_saved_scan_btn.click()
+    panel._clear_disk_cache_btn.click()
+
+    assert seen == ["all", "project", "disk"]
+    assert panel._cache_status.text() == "cleared disk"
+    assert panel._clear_cache_btn.text() == "Clear cache"
+    assert panel._clear_saved_scan_btn.text() == "Clear saved scan"
+    assert panel._clear_disk_cache_btn.text() == "Clear disk cache"

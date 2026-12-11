@@ -41,6 +41,8 @@ class SubtitleOverlay(QWidget):
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setToolTip("Double-click to edit (when paused)")
+        # Tool window drop target. Accept so an empty editor can open a dropped file.
+        self.setAcceptDrops(True)
         self._cue_id: str | None = None
         self._editable = False
         self._editing = False

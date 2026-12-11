@@ -8,6 +8,22 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QV
 from corrcut.ui.buttons import use_pill_button
 
 _SKIP_LOG_PREFIXES = ("PROGRESS ", "RESULT ")
+_DETAIL_LIMIT = 180
+_DETAIL_TAIL = 96
+
+
+def clip_job_detail(text: str, *, limit: int = _DETAIL_LIMIT) -> str:
+    """Fit a job log line on the banner without hiding the failure reason.
+
+    Tool errors start with a long executable path and end with the timeout or
+    exit status. Keeping only the start made that reason invisible.
+    """
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= limit:
+        return collapsed
+    tail = min(_DETAIL_TAIL, limit // 2)
+    head = limit - tail - 1
+    return collapsed[:head].rstrip() + "…" + collapsed[-tail:]
 
 
 class JobProgressBanner(QWidget):
@@ -92,11 +108,9 @@ class JobProgressBanner(QWidget):
     def set_detail(self, line: str) -> None:
         if self._cancelling:
             return
-        text = " ".join(line.split())
+        text = clip_job_detail(line)
         if not text or text.startswith(_SKIP_LOG_PREFIXES):
             return
-        if len(text) > 140:
-            text = text[:137] + "…"
         self._detail.setText(text)
         self._detail.setVisible(True)
 

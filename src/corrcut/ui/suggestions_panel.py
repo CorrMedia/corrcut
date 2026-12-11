@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -48,7 +49,14 @@ from PySide6.QtWidgets import (
 )
 
 from corrcut.ai.normalize import strip_display_punctuation
-from corrcut.domain.ai_suggestion import AiSuggestion, DetectionSettings, SuggestionStatus
+from corrcut.domain.ai_suggestion import (
+    AiSuggestion,
+    DetectionSettings,
+    DetectionSource,
+    SuggestionStatus,
+    is_picture_suggestion,
+)
+from corrcut.domain.corr_categories import option_for_category_id
 from corrcut.ui.buttons import use_pill_button
 from corrcut.ui.job_progress_banner import JobProgressBanner
 from corrcut.ui.table_helpers import (
@@ -214,7 +222,9 @@ class SuggestionActionDelegate(QStyledItemDelegate):
 
 class SuggestionsPanel(QWidget):
     generate_requested = Signal(object)  # DetectionSettings
+    picture_scan_requested = Signal(object)  # DetectionSettings
     seek_requested = Signal(float)  # start time in seconds
+    focus_requested = Signal(str)
     accept_requested = Signal(str)
     reject_requested = Signal(str)
     pending_requested = Signal(str)
@@ -250,9 +260,48 @@ class SuggestionsPanel(QWidget):
         self._use_subs = QCheckBox("Use text subtitles")
         self._use_subs.setChecked(True)
         self._use_subs.setToolTip(
-            "Match profanity in embedded SRT/ASS/SubRip tracks or OCR-converted bitmap cues; "
-            "merged with Whisper when both are available, so the same word does not appear twice"
+            "Match profanity in embedded text subtitles. If the file only has bitmap "
+            "subtitles (PGS or DVD) and they have not already been converted, "
+            "Generate suggestions OCRs them first. Merged with Whisper when both "
+            "are available, so the same word does not appear twice"
         )
+
+        self._picture_fps = QDoubleSpinBox()
+        self._picture_fps.setRange(0.25, 8.0)
+        self._picture_fps.setSingleStep(0.25)
+        self._picture_fps.setDecimals(2)
+        self._picture_fps.setValue(2.0)
+        self._picture_fps.setSuffix(" fps")
+        self._picture_fps.setToolTip(
+            "Frames checked per second. 2 fps catches a shot under a second. Higher is slower."
+        )
+
+        self._picture_action = QComboBox()
+        self._picture_action.addItem("Cover", "cover")
+        self._picture_action.addItem("Blur", "blur")
+        self._picture_action.addItem("Pixelate", "pixelate")
+        self._picture_action.setToolTip(
+            "Saved on each new picture suggestion. Accept creates that edit."
+        )
+
+        self._picture_score = QDoubleSpinBox()
+        self._picture_score.setRange(0.05, 0.95)
+        self._picture_score.setSingleStep(0.05)
+        self._picture_score.setDecimals(2)
+        self._picture_score.setValue(0.45)
+
+        self._gore_enabled = QCheckBox("Scan for gore")
+        self._gore_enabled.setChecked(True)
+        self._gore_enabled.setToolTip(
+            "Score the same frames for gore. Accept creates a Skip across video and audio."
+        )
+
+        self._gore_score = QDoubleSpinBox()
+        self._gore_score.setRange(0.05, 0.95)
+        self._gore_score.setSingleStep(0.05)
+        self._gore_score.setDecimals(2)
+        self._gore_score.setValue(0.50)
+        self._gore_score.setToolTip("Minimum NSFL score for a gore suggestion.")
 
         btn_row = QHBoxLayout()
         self._generate_btn = QPushButton("Generate suggestions…")
@@ -261,13 +310,26 @@ class SuggestionsPanel(QWidget):
         self._generate_btn.clicked.connect(self._emit_generate)
         btn_row.addWidget(self._generate_btn)
 
+        self._picture_btn = QPushButton("Scan picture…")
+        use_pill_button(self._picture_btn)
+        self._picture_btn.setToolTip(
+            "Find exposed nudity, immodesty, and gore. Nudity suggests a cover; gore suggests a skip."
+        )
+        self._picture_btn.clicked.connect(self._emit_picture)
+        btn_row.addWidget(self._picture_btn)
+
         self._settings_btn = QToolButton()
         self._settings_btn.setText("Settings…")
         use_pill_button(self._settings_btn)
-        self._settings_btn.setToolTip("Whisper detection settings")
+        self._settings_btn.setToolTip("Detection settings")
         self._settings_btn.clicked.connect(self._open_settings_dialog)
         btn_row.addWidget(self._settings_btn)
         btn_row.addStretch()
+
+        self._kind_combo = QComboBox()
+        self._kind_combo.addItems(["All", "Language", "Picture"])
+        self._kind_combo.setToolTip("Show language suggestions, picture suggestions, or both")
+        btn_row.addWidget(self._kind_combo)
 
         self._filter_btn = QToolButton()
         self._filter_btn.setText("⋮")
@@ -297,7 +359,7 @@ class SuggestionsPanel(QWidget):
         self._all_suggestions: list[AiSuggestion] = []
 
         self._table = QTableWidget(0, 5)
-        self._table.setHorizontalHeaderLabels(["", "Time", "Word", "Category", "Source"])
+        self._table.setHorizontalHeaderLabels(["", "Time", "Match", "Category", "Source"])
         header = self._table.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(self._COL_ACTIONS, QHeaderView.ResizeMode.Fixed)
@@ -306,7 +368,7 @@ class SuggestionsPanel(QWidget):
         header.resizeSection(self._COL_TIME, 112)
         header.setSectionResizeMode(self._COL_WORD, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(self._COL_CAT, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(self._COL_CAT, 88)
+        header.resizeSection(self._COL_CAT, 140)
         header.setSectionResizeMode(self._COL_SOURCE, QHeaderView.ResizeMode.Fixed)
         header.resizeSection(self._COL_SOURCE, 72)
         configure_panel_table(self._table)
@@ -329,6 +391,8 @@ class SuggestionsPanel(QWidget):
         self._summary = QLabel("No suggestions yet.")
         layout.addWidget(self._summary)
 
+        self._kind_combo.currentIndexChanged.connect(lambda _index: self._reload_table())
+        self._picture_cache_clear: Callable[[str], str] | None = None
         self._settings_dialog = self._build_settings_dialog()
 
     def _build_settings_dialog(self) -> QDialog:
@@ -340,11 +404,71 @@ class SuggestionsPanel(QWidget):
         form.addRow("Pre-padding", self._pre_pad)
         form.addRow("Post-padding", self._post_pad)
         form.addRow(self._use_subs)
+        form.addRow(QLabel("Picture"))
+        form.addRow("Sample rate", self._picture_fps)
+        form.addRow("Accept action", self._picture_action)
+        form.addRow("Minimum score", self._picture_score)
+        form.addRow(self._gore_enabled)
+        form.addRow("Gore minimum score", self._gore_score)
+        form.addRow(QLabel("Cache"))
+        form.addRow(self._build_cache_controls(dialog))
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         return dialog
+
+    def _build_cache_controls(self, dialog: QDialog) -> QWidget:
+        """Clear the picture-scan copies the reuse path reads."""
+        box = QWidget(dialog)
+        column = QVBoxLayout(box)
+        column.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        self._clear_cache_btn = QPushButton("Clear cache")
+        use_pill_button(self._clear_cache_btn)
+        self._clear_cache_btn.setToolTip(
+            "Clear this project's saved picture scan and the matching disk cache."
+        )
+        self._clear_cache_btn.clicked.connect(lambda: self._clear_picture_cache("all"))
+        row.addWidget(self._clear_cache_btn)
+
+        self._clear_saved_scan_btn = QPushButton("Clear saved scan")
+        use_pill_button(self._clear_saved_scan_btn)
+        self._clear_saved_scan_btn.setToolTip(
+            "Remove only the picture scan stored in this project."
+        )
+        self._clear_saved_scan_btn.clicked.connect(lambda: self._clear_picture_cache("project"))
+        row.addWidget(self._clear_saved_scan_btn)
+
+        self._clear_disk_cache_btn = QPushButton("Clear disk cache")
+        use_pill_button(self._clear_disk_cache_btn)
+        self._clear_disk_cache_btn.setToolTip(
+            "Remove only the picture scan file stored on disk for this media."
+        )
+        self._clear_disk_cache_btn.clicked.connect(lambda: self._clear_picture_cache("disk"))
+        row.addWidget(self._clear_disk_cache_btn)
+        row.addStretch()
+        column.addLayout(row)
+
+        self._cache_status = QLabel("")
+        self._cache_status.setWordWrap(True)
+        column.addWidget(self._cache_status)
+        return box
+
+    def set_picture_cache_clear(self, clear: Callable[[str], str]) -> None:
+        """Register the editor hook that clears a picture-scan cache target."""
+        self._picture_cache_clear = clear
+
+    def _clear_picture_cache(self, target: str) -> None:
+        clear = self._picture_cache_clear
+        if clear is None:
+            self._cache_status.setText("Open a project before clearing the picture scan cache.")
+            return
+        try:
+            message = clear(target)
+        except OSError as exc:
+            message = f"Could not clear the picture scan cache: {exc}"
+        self._cache_status.setText(message)
 
     def _open_settings_dialog(self) -> None:
         self._settings_dialog.exec()
@@ -355,6 +479,11 @@ class SuggestionsPanel(QWidget):
             pre_padding_ms=int(self._pre_pad.value()),
             post_padding_ms=int(self._post_pad.value()),
             use_subtitles=self._use_subs.isChecked(),
+            picture_fps=float(self._picture_fps.value()),
+            picture_action=str(self._picture_action.currentData()),
+            picture_min_score=float(self._picture_score.value()),
+            gore_enabled=self._gore_enabled.isChecked(),
+            gore_min_score=float(self._gore_score.value()),
         )
 
     @staticmethod
@@ -363,6 +492,7 @@ class SuggestionsPanel(QWidget):
             "whisper": "Audio",
             "subtitle": "Subs",
             "both": "Both",
+            DetectionSource.PICTURE.value: "Picture",
         }
         return labels.get(detection_source, detection_source)
 
@@ -405,6 +535,8 @@ class SuggestionsPanel(QWidget):
     def _filtered_suggestions(self) -> list[AiSuggestion]:
         visible: list[AiSuggestion] = []
         for suggestion in self._all_suggestions:
+            if not self._passes_kind(suggestion):
+                continue
             if (
                 suggestion.status == SuggestionStatus.PENDING
                 and self._filter_pending.isChecked()
@@ -454,10 +586,16 @@ class SuggestionsPanel(QWidget):
             word = strip_display_punctuation(suggestion.matched_word) or suggestion.matched_word
             for col, text in (
                 (self._COL_WORD, word),
-                (self._COL_CAT, suggestion.category or "—"),
+                (self._COL_CAT, self._category_text(suggestion)),
                 (self._COL_SOURCE, self._source_label(suggestion.detection_source)),
             ):
-                self._table.setItem(row, col, self._make_cell(text, status))
+                cell = self._make_cell(text, status)
+                if col == self._COL_WORD and suggestion.transcript_phrase:
+                    tip = suggestion.transcript_phrase
+                    if is_picture_suggestion(suggestion):
+                        tip = f"{tip} · {suggestion.confidence:.0%}"
+                    cell.setToolTip(tip)
+                self._table.setItem(row, col, cell)
 
         total = len(self._all_suggestions)
         pending = sum(1 for s in self._all_suggestions if s.status == SuggestionStatus.PENDING)
@@ -514,6 +652,12 @@ class SuggestionsPanel(QWidget):
         start_s = self._start_seconds_for_row(row)
         if start_s is not None:
             self.seek_requested.emit(start_s)
+        item = self._table.item(row, self._COL_TIME)
+        if item is None:
+            return
+        suggestion_id = item.data(Qt.ItemDataRole.UserRole)
+        if suggestion_id:
+            self.focus_requested.emit(str(suggestion_id))
 
     def _on_table_selection(self) -> None:
         if self._loading_table or self._syncing_playhead:
@@ -536,7 +680,12 @@ class SuggestionsPanel(QWidget):
         self._job_banner.set_progress(percent, message)
 
     def note_job_detail(self, line: str) -> None:
-        self._job_banner.set_detail(line)
+        from corrcut.ai.job_log import visible_job_log_line
+
+        visible = visible_job_log_line(line)
+        if visible is None:
+            return
+        self._job_banner.set_detail(visible)
 
     def mark_job_cancelling(self) -> None:
         self._job_banner.mark_cancelling()
@@ -547,6 +696,30 @@ class SuggestionsPanel(QWidget):
     def set_busy(self, busy: bool) -> None:
         """Block a second detection run. Review, filter, and accept stay available."""
         self._generate_btn.setEnabled(not busy)
+        self._picture_btn.setEnabled(not busy)
+
+    def _passes_kind(self, suggestion: AiSuggestion) -> bool:
+        kind = self._kind_combo.currentText()
+        picture = is_picture_suggestion(suggestion)
+        if kind == "Picture":
+            return picture
+        if kind == "Language":
+            return not picture
+        return True
+
+    @staticmethod
+    def _category_text(suggestion: AiSuggestion) -> str:
+        if is_picture_suggestion(suggestion):
+            option = option_for_category_id(suggestion.category)
+            if option is not None and suggestion.category != "other":
+                return option.group
+            if suggestion.matched_word == "Immodesty":
+                return "Nudity & Immodesty"
+            return "Nudity"
+        return suggestion.category or "—"
 
     def _emit_generate(self) -> None:
         self.generate_requested.emit(self.detection_settings())
+
+    def _emit_picture(self) -> None:
+        self.picture_scan_requested.emit(self.detection_settings())

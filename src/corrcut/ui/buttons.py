@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QStyleOptionToolButton,
     QWidget,
 )
+from shiboken6 import isValid
 
 from corrcut.ui.theme import contrast_text_on
 
@@ -38,7 +39,12 @@ _installed = False
 
 
 def is_pill_button(widget: QWidget | None) -> bool:
-    return widget is not None and bool(widget.property("pill"))
+    if widget is None:
+        return False
+    # A layout change can destroy the button while the style is still painting it.
+    if not isValid(widget):
+        return False
+    return bool(widget.property("pill"))
 
 
 def use_pill_button(button: QAbstractButton, *, primary: bool = False) -> None:

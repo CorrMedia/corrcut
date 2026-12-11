@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
+from corrcut.ai.normalize import normalize_token
 from corrcut.domain.ai_suggestion import AiSuggestion
 from corrcut.domain.operation import TimeRange
 
@@ -26,6 +27,22 @@ def centers_within_slop(
 ) -> bool:
     slop = Fraction(slop_ms, 1000)
     return abs(suggestion_center_seconds(a) - suggestion_center_seconds(b)) <= slop
+
+
+def same_word_family(a: str, b: str) -> bool:
+    """True when two canonical terms are the same word or one contains the other.
+
+    ``fuck`` / ``fucking`` and ``shit`` / ``bullshit`` are separate lexicon keys,
+    but Whisper and subtitles often disagree on the form of one spoken word.
+    """
+    left = normalize_token(a)
+    right = normalize_token(b)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    shorter, longer = (left, right) if len(left) <= len(right) else (right, left)
+    return len(shorter) >= 3 and shorter in longer
 
 
 def same_detection_event(

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from corrcut.ai.caption_category import guess_category_from_cues
+from corrcut.ai.caption_category import guess_categories_from_cues
 from corrcut.ai.swear_lexicon import SwearLexicon
 from corrcut.domain.audio_language import edit_language_label
 from corrcut.domain.channel_layout import channels_for_layout
@@ -643,7 +643,7 @@ class OperationsPanel(QWidget):
         *,
         op_type: OperationType | None = None,
     ) -> None:
-        """Show a caption-based guess while this edit is still tagged other."""
+        """Show subtitle-based category guesses while this edit is still tagged other."""
         kind = op_type or op.type
         guess: str | None = None
         if (
@@ -651,7 +651,7 @@ class OperationsPanel(QWidget):
             and op.id not in self._dismissed_guesses
             and self._subtitle_cues
         ):
-            guess = guess_category_from_cues(
+            guess = guess_categories_from_cues(
                 self._subtitle_cues,
                 start_s=float(op.time_range.start.seconds),
                 end_s=float(op.time_range.end.seconds),

@@ -303,7 +303,7 @@ if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
 # Embeddable Python has no venv module, so pip cannot build an isolated env.
 & $python -m pip install hatchling
 if ($LASTEXITCODE -ne 0) { throw "hatchling install failed" }
-& $python -m pip install --no-build-isolation "${Root}[preview,ai,ocr]"
+& $python -m pip install --no-build-isolation "${Root}[preview,ai,picture,ocr]"
 if ($LASTEXITCODE -ne 0) { throw "package install failed" }
 & $python -m pip install "paddlepaddle==$PaddleVersion" -i $PaddleIndex
 if ($LASTEXITCODE -ne 0) { throw "PaddlePaddle install failed" }
@@ -392,7 +392,6 @@ Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE") -Force
 Copy-Item (Join-Path $Root "src\corrcut\resources\THIRD_PARTY_NOTICES.txt") (Join-Path $Stage "THIRD_PARTY_NOTICES.txt") -Force
 Copy-Item (Join-Path $Root "src\corrcut\resources\USE.txt") (Join-Path $Stage "USE.txt") -Force
 Copy-Item (Join-Path $Root "src\corrcut\resources\LIMITS.txt") (Join-Path $Stage "LIMITS.txt") -Force
-Copy-Item (Join-Path $Root "src\corrcut\resources\corrcut-codesign.cer") (Join-Path $Stage "corrcut-codesign.cer") -Force
 Copy-Item (Join-Path $Root "src\corrcut\resources\corrcut.ico") (Join-Path $Stage "corrcut.ico") -Force
 $licensesSrc = Join-Path $Root "src\corrcut\resources\licenses"
 $licensesDest = Join-Path $Stage "licenses"

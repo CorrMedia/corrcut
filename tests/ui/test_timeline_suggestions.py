@@ -9,7 +9,7 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
-from corrcut.domain.ai_suggestion import AiSuggestion, SuggestionStatus
+from corrcut.domain.ai_suggestion import AiSuggestion, DetectionSource, SuggestionStatus
 from corrcut.domain.dialogue_target import DialogueTargetStrategy
 from corrcut.domain.operation import Operation, OperationType, TimeRange
 from corrcut.domain.project import Project, SourceFileRecord, TrackRecord
@@ -18,8 +18,9 @@ from corrcut.ui.editor_window import EditorWindow
 from corrcut.ui.timeline.suggestion_placeholder_item import (
     SuggestionPlaceholderItem,
     suggestion_edit_label,
+    suggestion_effect_type,
 )
-from corrcut.ui.timeline.timeline_lanes import LANE_HEIGHT, RULER_HEIGHT
+from corrcut.ui.timeline.timeline_lanes import LANE_HEIGHT, RULER_HEIGHT, audio_top_for
 from corrcut.ui.timeline.timeline_widget import TimelineWidget
 
 _app = QApplication.instance() or QApplication([])
@@ -55,6 +56,41 @@ def test_sync_suggestions_adds_and_removes_placeholders() -> None:
 
     timeline.sync_suggestions([])
     assert timeline._suggestion_placeholders == {}  # noqa: SLF001
+
+
+def test_picture_suggestion_sits_on_the_video_lane() -> None:
+    timeline = TimelineWidget()
+    timeline.set_duration(60.0)
+    suggestion = _suggestion(1.0, 2.0)
+    suggestion.detection_source = DetectionSource.PICTURE.value
+    suggestion.picture_action = "cover"
+    suggestion.matched_word = "Female Nudity"
+    timeline.sync_suggestions([suggestion])
+    item = timeline._suggestion_placeholders[suggestion.id]  # noqa: SLF001
+    assert item.rect().top() < audio_top_for(LANE_HEIGHT)
+    assert suggestion_edit_label(suggestion) == "Cover · Female Nudity"
+
+    spoken = _suggestion(4.0, 5.0)
+    timeline.sync_suggestions([suggestion, spoken])
+    spoken_item = timeline._suggestion_placeholders[spoken.id]  # noqa: SLF001
+    assert spoken_item.rect().top() >= audio_top_for(LANE_HEIGHT) - 1
+
+
+def test_gore_suggestion_is_skip_across_lanes() -> None:
+    suggestion = _suggestion(1.0, 2.0)
+    suggestion.detection_source = DetectionSource.PICTURE.value
+    suggestion.category = "gore"
+    suggestion.matched_word = "Gore"
+    suggestion.picture_action = ""
+    assert suggestion_effect_type(suggestion) == OperationType.SKIP
+    assert suggestion_edit_label(suggestion) == "Skip · Gore"
+
+    timeline = TimelineWidget()
+    timeline.set_duration(60.0)
+    timeline.sync_suggestions([suggestion])
+    item = timeline._suggestion_placeholders[suggestion.id]  # noqa: SLF001
+    assert item.rect().top() < audio_top_for(LANE_HEIGHT)
+    assert item.rect().bottom() > audio_top_for(LANE_HEIGHT)
 
 
 def test_suggestion_edit_label_names_the_mute() -> None:
@@ -187,6 +223,63 @@ def test_delete_rejects_and_enter_accepts_selected_suggestion() -> None:
         QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
     )
     assert accepted == [suggestion.id, suggestion.id]
+
+
+def test_removing_selected_suggestion_clears_selection() -> None:
+    timeline = TimelineWidget()
+    timeline.set_duration(60.0)
+    kept = _suggestion(1.0, 2.0)
+    dropped = _suggestion(5.0, 6.0)
+    timeline.sync_suggestions([kept, dropped])
+    timeline.select_suggestion(dropped.id)
+    deselected: list[int] = []
+    timeline.suggestion_deselected.connect(lambda: deselected.append(1))
+
+    timeline.sync_suggestions([kept])
+
+    assert deselected == [1]
+    assert timeline.selected_suggestion_id() is None
+    assert set(timeline._suggestion_placeholders) == {kept.id}  # noqa: SLF001
+
+
+def test_rejecting_picture_suggestion_clears_frame_outline(editor_window: EditorWindow) -> None:
+    suggestion = _suggestion(2.0, 4.0)
+    suggestion.stream_index = 1
+    suggestion.detection_source = DetectionSource.PICTURE.value
+    suggestion.picture_action = "cover"
+    suggestion.matched_word = "Female Nudity"
+    suggestion.box = {"x": 0.2, "y": 0.3, "width": 0.25, "height": 0.2}
+    editor_window._set_project(
+        Project(
+            source=SourceFileRecord(
+                path=Path(__file__).with_name("missing_editor_fixture.mkv"),
+                fingerprint={"test": True},
+                probe={"duration_seconds": 60.0, "subtitle_streams": []},
+            ),
+            tracks=[
+                TrackRecord(
+                    stream_index=1,
+                    codec="aac",
+                    channel_layout="stereo",
+                    channels=2,
+                    sample_rate=48000,
+                    language="eng",
+                    dialogue_target_strategy=DialogueTargetStrategy.FULL_MIX,
+                ),
+            ],
+            selected_audio_stream_index=1,
+            ai_suggestions=[suggestion],
+        )
+    )
+    editor_window._timeline.select_suggestion(suggestion.id)
+    overlay = editor_window._preview_panel._video_region_overlay  # noqa: SLF001
+    assert overlay.is_active
+
+    editor_window._reject_suggestion(suggestion.id)
+
+    assert suggestion.status == SuggestionStatus.REJECTED
+    assert suggestion.id not in editor_window._timeline._suggestion_placeholders  # noqa: SLF001
+    assert not overlay.is_active
 
 
 def test_delete_shortcut_rejects_selected_suggestion(editor_window: EditorWindow) -> None:

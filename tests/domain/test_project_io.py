@@ -5,6 +5,7 @@ import pytest
 
 from corrcut.domain.dialogue_target import DialogueTargetStrategy
 from corrcut.domain.operation import Operation, OperationType
+from corrcut.domain.picture_scan import PictureScanCache, PictureScanFrame
 from corrcut.domain.project import Project, SourceFileRecord, TrackRecord
 from corrcut.domain.scene_cuts import SceneCutCache
 from corrcut.domain.time_point import TimePoint
@@ -95,6 +96,46 @@ def test_save_load_preserves_scene_cuts(tmp_path: Path) -> None:
     assert loaded.scene_cuts.threshold == 0.4
     assert loaded.scene_cuts.fingerprint == fp
     assert loaded.scene_cuts.times == pytest.approx([12.345, 40.12])
+
+
+def test_save_load_preserves_picture_scan(tmp_path: Path) -> None:
+    fp = {"size": 100, "head_sha256": "abc", "tail_sha256": "def"}
+    project = Project(
+        source=SourceFileRecord(
+            path=Path("C:/media/test.mkv"),
+            fingerprint=fp,
+            probe={"duration_seconds": 120.0, "audio_streams": []},
+        ),
+        picture_scan=PictureScanCache(
+            fingerprint=fp,
+            picture_fps=2.0,
+            gore_scanned=True,
+            picture_model={"name": "320n.onnx", "size": 10},
+            gore_model={"name": "image-safety-classifier-m.onnx", "size": 11},
+            frames=[PictureScanFrame(time_s=4.0, width=320, height=180, gore_score=0.8)],
+        ),
+        selected_audio_stream_index=1,
+    )
+    path = tmp_path / "picture.corrcut"
+    save_project(project, path)
+    loaded = load_project(path)
+    assert loaded.picture_scan is not None
+    assert loaded.picture_scan.picture_fps == 2.0
+    assert loaded.picture_scan.gore_scanned is True
+    assert loaded.picture_scan.frames[0].gore_score == pytest.approx(0.8)
+    assert loaded.picture_scan.frames[0].time_s == pytest.approx(4.0)
+
+
+def test_missing_picture_scan_loads_empty() -> None:
+    project = Project.from_json(
+        {
+            "project_version": 2,
+            "source_files": [],
+            "tracks": [],
+            "operations": [],
+        }
+    )
+    assert project.picture_scan is None
 
 
 def test_missing_scene_cuts_load_empty() -> None:

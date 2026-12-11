@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from corrcut.config import PROJECT_FILE_VERSION
-from corrcut.domain.ai_suggestion import AiSuggestion, SuggestionStatus
+from corrcut.domain.ai_suggestion import (
+    AiSuggestion,
+    SuggestionStatus,
+    is_picture_suggestion,
+)
 from corrcut.domain.audio_language import (
     normalize_audio_language,
     resolve_track_language,
@@ -25,6 +29,7 @@ from corrcut.domain.operation import (
     OperationScope,
     is_audio_operation,
 )
+from corrcut.domain.picture_scan import PictureScanCache
 from corrcut.domain.scene_cuts import SceneCutCache
 from corrcut.domain.subtitle_cue import SubtitleCue, SubtitleSource
 from corrcut.domain.subtitle_settings import SubtitleSettings
@@ -142,6 +147,7 @@ class Project:
     subtitle_settings: SubtitleSettings = field(default_factory=SubtitleSettings)
     whisper_cache: WhisperCache | None = None
     scene_cuts: SceneCutCache | None = None
+    picture_scan: PictureScanCache | None = None
     preserve_letterbox_on_zoom: bool = True
     video_matte: VideoMatteCache | None = None
     selected_audio_stream_index: int | None = None
@@ -307,9 +313,11 @@ class Project:
         pending_only: bool = False,
     ) -> list[AiSuggestion]:
         idx = self.selected_audio_stream_index
-        if idx is None:
-            return []
-        rows = [s for s in self.ai_suggestions if s.stream_index == idx]
+        rows = [
+            s
+            for s in self.ai_suggestions
+            if is_picture_suggestion(s) or (idx is not None and s.stream_index == idx)
+        ]
         if pending_only:
             rows = [s for s in rows if s.status == SuggestionStatus.PENDING]
         return sorted(rows, key=lambda s: s.time_range.start.seconds)
@@ -387,6 +395,9 @@ class Project:
                 self.whisper_cache.to_json() if self.whisper_cache is not None else None
             ),
             "scene_cuts": (self.scene_cuts.to_json() if self.scene_cuts is not None else None),
+            "picture_scan": (
+                self.picture_scan.to_json() if self.picture_scan is not None else None
+            ),
             "preserve_letterbox_on_zoom": bool(self.preserve_letterbox_on_zoom),
             "video_matte": (self.video_matte.to_json() if self.video_matte is not None else None),
             "selected_audio_stream_index": self.selected_audio_stream_index,
@@ -437,6 +448,10 @@ class Project:
         scene_cuts = SceneCutCache.from_json(
             dict(scene_raw) if isinstance(scene_raw, dict) else None
         )
+        scan_raw = data.get("picture_scan")
+        picture_scan = PictureScanCache.from_json(
+            dict(scan_raw) if isinstance(scan_raw, dict) else None
+        )
         preserve_raw = data.get("preserve_letterbox_on_zoom", True)
         if isinstance(preserve_raw, str):
             preserve_letterbox = preserve_raw.strip().lower() not in {"0", "false", "no"}
@@ -467,6 +482,7 @@ class Project:
             subtitle_settings=subtitle_settings,
             whisper_cache=whisper_cache,
             scene_cuts=scene_cuts,
+            picture_scan=picture_scan,
             preserve_letterbox_on_zoom=preserve_letterbox,
             video_matte=video_matte,
             selected_audio_stream_index=int(selected) if selected is not None else None,

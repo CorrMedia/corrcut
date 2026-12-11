@@ -154,7 +154,7 @@ class EditorProjectMixin:
         if reply == QMessageBox.StandardButton.Cancel:
             return False
         if reply == QMessageBox.StandardButton.Save:
-            self._save_corr_json()
+            self._save_project()
             return not self._is_project_dirty()
         return True
 
@@ -332,12 +332,10 @@ class EditorProjectMixin:
             self._prepare_replace_session()
         self._begin_media_open(path)
 
-    def start_new_project(self, *, prompt_open_media: bool = False) -> None:
+    def start_new_project(self) -> None:
         if self._project is not None:
             self._teardown_active_project()
         self._set_project(Project())
-        if prompt_open_media:
-            self._schedule_deferred(0, self._open_media_when_idle)
 
     def load_project_file(self, path: Path) -> bool:
         if self._project is not None and not self._confirm_discard_unsaved_changes(

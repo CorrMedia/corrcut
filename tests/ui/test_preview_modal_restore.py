@@ -45,6 +45,27 @@ def _sample_project(media_path: Path) -> Project:
     )
 
 
+def test_restore_after_modal_skips_remount_without_media(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An idle preview must not grow a new mpv window after a file dialog."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        "corrcut.ui.preview_panel.is_mpv_available",
+        lambda: True,
+    )
+    panel = PreviewPanel()
+    panel._media_path = None
+    panel._mpv_widget = MagicMock()
+    mount_calls: list[object] = []
+    panel._mount_video_widget = lambda: mount_calls.append(True)  # type: ignore[method-assign]
+
+    panel.restore_after_modal_dialog()
+
+    assert mount_calls == []
+    panel.close()
+
+
 def test_restore_after_modal_remounts_mpv_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     """Save/open dialogs unmount mpv on Windows; restore must bring playback back."""
     monkeypatch.setattr(sys, "platform", "win32")

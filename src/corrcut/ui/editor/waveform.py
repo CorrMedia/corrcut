@@ -238,6 +238,11 @@ class EditorWaveformMixin:
             return
         if self._peak_store is None:
             return
+        total = self._peak_store.total_peaks_at_level(0)
+        written = int(result.start_peak) + int(len(result.peaks))
+        if total > 0:
+            percent = min(99, int(written * 100 / total))
+            self._waveform_job_runner.job_progress.emit(percent, "Building waveform")
         # Worker already wrote into the shared building store; refresh the lane.
         if not getattr(self, "_waveform_gate_open_for_scene_cuts", False):
             self._open_waveform_gate_for_scene_cuts()

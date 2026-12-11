@@ -65,15 +65,19 @@ def test_dismiss_hides_guess_for_the_edit(qtbot) -> None:
     assert panel._categories.category_guess_id() is None
 
 
-def test_visual_edit_guesses_caption_leaf_and_ignores_whisper(qtbot) -> None:
+def test_visual_edit_suggests_spoken_profanity_and_caption_twin(qtbot) -> None:
     panel = OperationsPanel()
     qtbot.addWidget(panel)
     op = _op(OperationType.BLUR)
     _open(panel, op, [_cue("what the fuck", source=SubtitleSource.WHISPER)])
-    assert panel._categories.category_guess_id() is None
+    assert panel._categories.category_guess_ids() == ["word_fuck"]
 
     panel.set_subtitle_cues([_cue("what the fuck")])
-    assert panel._categories.category_guess_id() == "word_caption_fuck"
+    assert panel._categories.category_guess_ids() == ["word_fuck", "word_caption_fuck"]
+    with qtbot.waitSignal(panel.operation_meta_changed, timeout=1000):
+        panel._categories.accept_category_guess()
+    assert op.categories == ["word_fuck"]
+    assert panel._categories.category_guess_ids() == []
 
 
 def test_tagged_edit_does_not_show_a_guess(qtbot) -> None:
@@ -90,6 +94,6 @@ def test_switching_to_a_visual_type_retargets_the_guess(qtbot) -> None:
     qtbot.addWidget(panel)
     op = _op()
     _open(panel, op, [_cue("what the fuck")])
-    assert panel._categories.category_guess_id() == "word_fuck"
+    assert panel._categories.category_guess_ids() == ["word_fuck"]
     panel._type_combo.setCurrentIndex(panel._type_combo.findData(OperationType.BLUR.value))
-    assert panel._categories.category_guess_id() == "word_caption_fuck"
+    assert panel._categories.category_guess_ids() == ["word_fuck", "word_caption_fuck"]

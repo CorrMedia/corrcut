@@ -35,8 +35,9 @@ def test_known_limits_state_first_release_bounds() -> None:
     assert "CPU build of PaddlePaddle" in text
     assert "does not queue several movies" in text
     assert "does not update itself" in text
-    assert "corrcut-codesign.cer" in text
-    assert "Trusted Root" in text
+    assert "SmartScreen" in text
+    assert "corrcut-codesign.cer" not in text
+    assert "Trusted Root" not in text
 
 
 def test_welcome_window_shows_use_notice() -> None:

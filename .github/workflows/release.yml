@@ -74,4 +74,4 @@ jobs:
 
             Download **CorrCUT-Setup.exe**, then run it. See `LIMITS.txt` and `THIRD_PARTY_NOTICES.txt` beside the installed app for use limits and third-party licenses.
 
-            ${{ steps.build.outputs.signed == 'true' && 'This build is Authenticode-signed.' || 'This build is **unsigned** (no signing certificate was configured for this workflow run). Windows SmartScreen may warn on first launch; the public `corrcut-codesign.cer` can be installed as described in LIMITS.txt when using a signed build.' }}
+            ${{ steps.build.outputs.signed == 'true' && 'This build is Authenticode-signed. Windows may still show SmartScreen until this publisher has download reputation.' || 'This build is **unsigned** (no signing certificate was configured for this workflow run). Windows SmartScreen may warn on first launch.' }}

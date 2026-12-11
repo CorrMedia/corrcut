@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from corrcut.domain.project import Project, SourceFileRecord
 
@@ -98,6 +98,67 @@ def test_drop_after_close_project_opens_media(qtbot, editor_window, tmp_path: Pa
     drop = _drop(mime)
     assert editor_window.eventFilter(editor_window._preview_panel, drop)
     assert opened == [media]
+
+
+def test_notify_drop_on_region_overlay_after_close_opens_media(
+    qtbot, editor_window, tmp_path: Path
+) -> None:
+    """The picture box is a tool window with its own drop target.
+
+    After Close Project that window used to stay above the preview and reject
+    the file before the editor's filter ran.
+    """
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"")
+    editor_window._set_project(
+        Project(
+            source=SourceFileRecord(
+                path=media,
+                fingerprint={},
+                probe={"duration_seconds": 1.0, "subtitle_streams": []},
+            ),
+        )
+    )
+    editor_window._preview_panel.set_video_region(
+        {"x": 0.2, "y": 0.2, "width": 0.4, "height": 0.3},
+        interactive=False,
+    )
+    editor_window._close_project()
+    overlay = editor_window._preview_panel._video_region_overlay
+    assert overlay.isVisible() is False
+
+    overlay.show()
+    opened: list[Path] = []
+    editor_window._begin_media_open = opened.append  # type: ignore[method-assign]
+    mime = _file_mime(media)
+    app = QApplication.instance()
+    assert app is not None
+    enter = _drag_enter(mime)
+    assert app.notify(overlay, enter)
+    assert enter.isAccepted()
+    drop = _drop(mime)
+    assert app.notify(overlay, drop)
+    assert opened == [media]
+
+
+def test_loaded_media_drop_on_region_overlay_is_ignored(
+    qtbot, editor_window, tmp_path: Path
+) -> None:
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"")
+    editor_window._project = Project()
+    editor_window._project.source = type("Source", (), {"path": media})()
+    overlay = editor_window._preview_panel._video_region_overlay
+    overlay.show()
+    opened: list[Path] = []
+    editor_window._begin_media_open = opened.append  # type: ignore[method-assign]
+    mime = _file_mime(media)
+    app = QApplication.instance()
+    assert app is not None
+    enter = _drag_enter(mime)
+    app.notify(overlay, enter)
+    assert not enter.isAccepted()
+    assert opened == []
 
 
 def test_drop_on_preview_tool_window_after_close(qtbot, editor_window, tmp_path: Path) -> None:

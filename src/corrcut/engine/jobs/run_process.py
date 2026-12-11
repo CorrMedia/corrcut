@@ -25,6 +25,7 @@ def run_process(
     check_cancelled(cancel_event)
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

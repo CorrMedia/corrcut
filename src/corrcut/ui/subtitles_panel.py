@@ -533,7 +533,12 @@ class SubtitlesPanel(QWidget):
         self._job_banner.set_progress(percent, message)
 
     def note_job_detail(self, line: str) -> None:
-        self._job_banner.set_detail(line)
+        from corrcut.ai.job_log import visible_job_log_line
+
+        visible = visible_job_log_line(line)
+        if visible is None:
+            return
+        self._job_banner.set_detail(visible)
 
     def mark_job_cancelling(self) -> None:
         self._job_banner.mark_cancelling()

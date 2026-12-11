@@ -735,11 +735,26 @@ class MpvEmbedWidget(QWidget):
         self.backend.suspend_for_modal()
 
     def resume_after_modal(self) -> None:
+        if self._retired:
+            return
         if self.backend._mpv is None and is_mpv_available():
             self.backend.create(int(self.winId()))
 
+    def retire(self) -> None:
+        """Stop playback and keep showEvent from creating another vo window.
+
+        Reparenting a live embed makes it a top-level window, and showEvent
+        starts mpv again. That vo window registers its own drop target and
+        sits over the empty preview, so a dropped file never opens.
+        """
+        self._retired = True
+        self.hide()
+        self.backend.suspend_for_modal()
+        self._hide_vo_windows()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._retired = False
         # Qt.WA_* works across PySide6 builds (avoid Qt.WidgetAttribute / QWidget.WidgetAttribute).
         self.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
         self.setAttribute(Qt.WA_NativeWindow, True)
@@ -749,17 +764,57 @@ class MpvEmbedWidget(QWidget):
 
     def showEvent(self, event: QEvent) -> None:  # noqa: N802
         super().showEvent(event)
+        if self._retired:
+            return
         if is_mpv_available() and self.backend._mpv is None:
             self.backend.create(int(self.winId()))
         if is_mpv_available():
             # mpv's native HWND is created asynchronously; re-emit after the event loop
             # so sibling overlay controls can stack above the video surface.
-            QTimer.singleShot(0, self.native_window_ready.emit)
+            self._emit_native_window_ready()
+
+    def _hide_vo_windows(self) -> None:
+        if sys.platform != "win32":
+            return
+        hwnd = int(self.internalWinId()) if self.internalWinId() else 0
+        if not hwnd:
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        user32.GetWindow.restype = wintypes.HWND
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        pending = [hwnd]
+        while pending:
+            parent = pending.pop()
+            child = user32.GetWindow(parent, 5)  # GW_CHILD
+            while child:
+                pending.append(child)
+                name = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(child, name, 256)
+                if name.value == "mpv":
+                    user32.ShowWindow(child, 0)
+                child = user32.GetWindow(child, 2)  # GW_HWNDNEXT
 
     def resizeEvent(self, event: QEvent) -> None:  # noqa: N802
         super().resizeEvent(event)
+        if self._retired:
+            return
         if is_mpv_available():
-            QTimer.singleShot(0, self.native_window_ready.emit)
+            self._emit_native_window_ready()
+
+    def _emit_native_window_ready(self) -> None:
+        def emit() -> None:
+            from shiboken6 import isValid
+
+            if isValid(self):
+                self.native_window_ready.emit()
+
+        QTimer.singleShot(0, emit)
 
     def closeEvent(self, event: QEvent) -> None:  # noqa: N802
         self.backend.shutdown()

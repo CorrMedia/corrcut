@@ -1,6 +1,6 @@
 [project]
 name = "corrcut"
-version = "0.1.3"
+version = "0.1.4"
 description = "CorrCUT writes CorrMedia playback sidecars (corr.json) for private home viewing"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -21,6 +21,14 @@ ai = [
     "av>=11,<19",
     "numpy>=2.0",
 ]
+picture = [
+    # DirectML and the CPU package both provide the onnxruntime module, so only one
+    # can be installed. Windows uses DirectML so picture scans run on the GPU.
+    "onnxruntime-directml>=1.20; sys_platform == 'win32'",
+    "onnxruntime>=1.17; sys_platform != 'win32'",
+    "numpy>=2.0",
+    "pillow>=10.0",
+]
 ocr = [
     "sup2srt>=0.1.2",
     "pillow>=10.0",
@@ -40,6 +48,36 @@ dev = [
 [project.scripts]
 corrcut = "corrcut.__main__:main"
 
+# Installed by a plain `uv sync`, so `.venv\Scripts\python.exe -m corrcut`
+# has preview, speech, picture detection, and OCR. The named extras above
+# stay for `pip install` and the Windows installer. The GPU Paddle wheel is
+# not on PyPI; bitmap OCR still needs scripts/install-ocr.ps1 after a sync.
+[dependency-groups]
+runtime = [
+    "mpv>=1.0.7",
+    "faster-whisper>=1.0.0",
+    # faster-whisper 1.2.x still passes metadata_errors= to av.open(); PyAV 19 removed it.
+    "av>=11,<19",
+    "numpy>=2.0",
+    "onnxruntime-directml>=1.20; sys_platform == 'win32'",
+    "onnxruntime>=1.17; sys_platform != 'win32'",
+    "pillow>=10.0",
+    "sup2srt>=0.1.2",
+    "paddleocr>=3.0",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-qt>=4.4",
+    "ruff>=0.4",
+    "black>=24.0",
+    "isort>=5.13",
+    "mypy>=1.8",
+    "pre-commit>=3.6",
+]
+
+[tool.uv]
+default-groups = ["runtime", "dev"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -51,6 +89,7 @@ exclude = [
   "src/corrcut/resources/mkvtoolnix",
   "src/corrcut/resources/libmpv",
   "src/corrcut/resources/vobsubocr",
+  "src/corrcut/resources/corrcut-codesign.cer",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

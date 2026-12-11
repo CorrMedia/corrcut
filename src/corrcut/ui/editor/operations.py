@@ -168,11 +168,14 @@ class EditorOperationsMixin:
         if self._project is None:
             self._suggestions_panel.load_suggestions([])
             self._timeline.sync_suggestions([])
+            self._on_suggestion_deselected()
             return
         suggestions = self._project.suggestions_for_selected_track()
         self._suggestions_panel.load_suggestions(suggestions)
         pending = [s for s in suggestions if s.status == SuggestionStatus.PENDING]
         self._timeline.sync_suggestions(pending)
+        if self._timeline.selected_suggestion_id() is None:
+            self._on_suggestion_deselected()
 
     def _load_operations_into_panel(self, operations: list[Operation]) -> None:
         project = self._project
@@ -318,13 +321,10 @@ class EditorOperationsMixin:
             return
         index = self._project.operations.index(removed)
         self._project.operations = [o for o in self._project.operations if o.id != op_id]
-        was_selected = self._timeline.selected_operation_id() == op_id
+        was_showing = self._region_controls_bound_to(op_id)
         self._refresh_operations_panel()
-        if was_selected:
-            self._timeline.clear_operation_selection()
-            self._operations_panel.clear_selection()
-            self._preview_panel.clear_video_region()
-            self._sync_type_tool_strip(None)
+        if was_showing:
+            self._dismiss_region_controls()
         self._regenerate_subtitles_for_operations()
         self._notify_project_modified()
         self._sync_region_clipboard_actions()
@@ -333,6 +333,29 @@ class EditorOperationsMixin:
             undo=lambda: self._undo_add_operation(removed, index),
             redo=lambda: self._undo_remove_operation(op_id),
         )
+
+    def _region_controls_bound_to(self, op_id: str) -> bool:
+        """True when the preview box and tool strip are editing this region.
+
+        The timeline selection owns the box. The operations list counts only
+        when the timeline has nothing selected, so deleting another row does
+        not drop the box for the region still selected on the timeline.
+        """
+        timeline_id = self._timeline.selected_operation_id()
+        if timeline_id == op_id:
+            return True
+        if timeline_id is not None:
+            return False
+        current = getattr(self._operations_panel, "current_operation_id", None)
+        return callable(current) and current() == op_id
+
+    def _dismiss_region_controls(self) -> None:
+        """Hide the box handles, Box track, and video tool after that edit is gone."""
+        self._timeline.clear_operation_selection()
+        self._operations_panel.clear_selection()
+        self._preview_panel.clear_video_region()
+        self._sync_type_tool_strip(None)
+        self._select_spatial_region()
 
     def _selected_region(self) -> Operation | None:
         op_id = self._timeline.selected_operation_id()
@@ -765,6 +788,39 @@ class EditorOperationsMixin:
 
     def _on_suggestion_seek(self, seconds: float) -> None:
         self._timeline.go_to_time(seconds, scroll_into_view=True)
+
+    def _on_suggestion_focus(self, suggestion_id: str) -> None:
+        self._timeline.select_suggestion(suggestion_id)
+
+    def _on_timeline_suggestion_selected(self, suggestion_id: str) -> None:
+        suggestion = self._find_suggestion(suggestion_id)
+        if suggestion is None:
+            return
+        self._timeline.go_to_time(
+            float(suggestion.time_range.start.seconds),
+            scroll_into_view=True,
+        )
+        self._show_picture_suggestion(suggestion)
+
+    def _on_suggestion_deselected(self) -> None:
+        if not getattr(self, "_picture_box_active", False):
+            return
+        self._picture_box_active = False
+        self._preview_panel.clear_video_region()
+
+    def _show_picture_suggestion(self, suggestion: AiSuggestion) -> None:
+        from corrcut.domain.ai_suggestion import is_picture_suggestion
+
+        if not is_picture_suggestion(suggestion) or suggestion.category == "gore":
+            self._on_suggestion_deselected()
+            return
+        box = suggestion.box or {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+        self._picture_box_active = True
+        self._preview_panel.set_video_region(
+            box,
+            interactive=False,
+            **self._video_size_kwargs(),
+        )
 
     def _on_beep_tone_changed(self, freq: float) -> None:
         op_id = self._timeline.selected_operation_id()

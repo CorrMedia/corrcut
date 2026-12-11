@@ -13,6 +13,7 @@ from corrcut.domain.operation import Operation, OperationType
 from corrcut.domain.project import Project, SourceFileRecord, TrackRecord
 from corrcut.domain.time_point import TimePoint
 from corrcut.ui.editor_window import EditorWindow
+from corrcut.ui.timeline.timeline_mode import TimelineMode
 from corrcut.ui.video_region_overlay import (
     VideoRegionOverlay,
     _snap_normalized_box,
@@ -372,6 +373,33 @@ def test_click_region_after_key_deletes_region(editor_window: EditorWindow) -> N
     editor_window._on_timeline_region_selected(op.id)
     editor_window._delete_selected_operation()
     assert project.operations == []
+    overlay = editor_window._preview_panel._video_region_overlay
+    track = editor_window._preview_panel._keyframe_timeline
+    assert not overlay.is_active
+    assert not overlay.isVisible()
+    assert track.isHidden()
+    assert editor_window._timeline_panel._tool_buttons[TimelineMode.SELECT].isChecked()
+
+
+def test_undo_create_clears_box_controls(editor_window: EditorWindow) -> None:
+    editor_window._set_project(_cover_project())
+    editor_window._project.operations.clear()
+    editor_window._refresh_operations_panel()
+    editor_window._on_operation_created("cover", 1.0, 3.0)
+    overlay = editor_window._preview_panel._video_region_overlay
+    track = editor_window._preview_panel._keyframe_timeline
+    assert overlay.is_active
+    assert not track.isHidden()
+    editor_window._undo()
+    assert editor_window._project.operations == []
+    assert not overlay.is_active
+    assert not overlay.isVisible()
+    assert track.isHidden()
+    assert editor_window._timeline_panel._tool_buttons[TimelineMode.SELECT].isChecked()
+    editor_window._redo()
+    assert len(editor_window._project.operations) == 1
+    assert overlay.is_active
+    assert not track.isHidden()
 
 
 def test_playhead_follow_does_not_select_key_for_delete(

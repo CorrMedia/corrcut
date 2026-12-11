@@ -616,6 +616,37 @@ def categories_for_suggestion(
     return [OTHER_ID]
 
 
+def categories_for_flagged_text(
+    *,
+    matched_term: str = "",
+    matched_word: str = "",
+    category: str = "",
+    audio: bool,
+    on_screen: bool = False,
+) -> list[str]:
+    """Catalog ids for a lexicon hit on original subtitle text.
+
+    The spoken leaf is always a candidate. A visual edit is not assumed to be
+    a profanity caption: it can still be profanity (``word_fuck``). When the
+    cue is on-screen text, a visual edit also suggests the caption twin if the
+    catalog has that word (``word_caption_fuck``). Hits with no caption twin
+    are not forced into ``word_caption_other``. Empty input suggests nothing.
+    """
+    spoken_id = _spoken_category_id(
+        matched_term=matched_term,
+        matched_word=matched_word,
+        category=category,
+    )
+    if spoken_id is None:
+        return []
+    if audio or not on_screen:
+        return [spoken_id]
+    caption_id = _caption_leaf_for_spoken(spoken_id)
+    if caption_id is None:
+        return [spoken_id]
+    return [spoken_id, caption_id]
+
+
 def category_for_flagged_text(
     *,
     matched_term: str = "",
@@ -623,12 +654,22 @@ def category_for_flagged_text(
     category: str = "",
     audio: bool,
 ) -> str | None:
-    """Catalog id for a lexicon hit on original caption text.
+    """Primary catalog id for a lexicon hit. See ``categories_for_flagged_text``."""
+    found = categories_for_flagged_text(
+        matched_term=matched_term,
+        matched_word=matched_word,
+        category=category,
+        audio=audio,
+    )
+    return found[0] if found else None
 
-    Audio edits keep the spoken leaf (``word_fuck``). Visual edits use the
-    caption twin when the catalog has one (``word_caption_fuck``), and
-    ``word_caption_other`` for every other hit. Empty input suggests nothing.
-    """
+
+def _spoken_category_id(
+    *,
+    matched_term: str,
+    matched_word: str,
+    category: str,
+) -> str | None:
     if not any(part.strip() for part in (matched_term, matched_word, category)):
         return None
     spoken = categories_for_suggestion(
@@ -637,22 +678,22 @@ def category_for_flagged_text(
         category=category,
     )
     spoken_id = spoken[0] if spoken else OTHER_ID
-    if audio:
-        if spoken_id == OTHER_ID:
-            return None
-        return spoken_id
-    return _caption_category_for_spoken(spoken_id)
+    if spoken_id == OTHER_ID:
+        return None
+    return spoken_id
 
 
-def _caption_category_for_spoken(spoken_id: str) -> str:
-    if spoken_id.startswith("word_caption_") and spoken_id in CATEGORY_IDS:
-        return spoken_id
-    if spoken_id.startswith("word_"):
-        stem = spoken_id[len("word_") :]
-        caption_id = f"word_caption_{stem}"
-        if caption_id in CATEGORY_IDS:
-            return caption_id
-    return "word_caption_other"
+def _caption_leaf_for_spoken(spoken_id: str) -> str | None:
+    """Caption twin such as ``word_caption_fuck``, or nothing when the catalog has no twin."""
+    if spoken_id.startswith("word_caption_"):
+        return spoken_id if spoken_id in CATEGORY_IDS else None
+    if not spoken_id.startswith("word_"):
+        return None
+    stem = spoken_id[len("word_") :]
+    caption_id = f"word_caption_{stem}"
+    if caption_id in CATEGORY_IDS:
+        return caption_id
+    return None
 
 
 def censored_profanity_text(

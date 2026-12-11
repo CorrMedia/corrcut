@@ -1,6 +1,6 @@
 ; Inno Setup script. scripts/build-windows-release.ps1 stages ..\dist\CorrCUT first.
 
-#define AppVersion "0.1.3"
+#define AppVersion "0.1.4"
 #define SourceDir "..\dist\CorrCUT"
 
 [Setup]
@@ -37,9 +37,6 @@ UninstallDisplayName=CorrCUT
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*\__pycache__\*,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\src\corrcut\resources\corrcut.ico"; DestDir: "{app}"; Flags: ignoreversion
 
-[Tasks]
-Name: trustcert; Description: "Trust the CorrMedia certificate for this Windows user"
-
 [Icons]
 Name: "{group}\CorrCUT"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m corrcut"; WorkingDir: "{app}"; IconFilename: "{app}\corrcut.ico"
 Name: "{autodesktop}\CorrCUT"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m corrcut"; WorkingDir: "{app}"; IconFilename: "{app}\corrcut.ico"
@@ -59,6 +56,4 @@ Root: HKA; Subkey: "Software\CorrCUT\Capabilities\FileAssociations"; ValueType: 
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "CorrCUT"; ValueData: "Software\CorrCUT\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{sys}\certutil.exe"; Parameters: "-user -addstore Root ""{app}\corrcut-codesign.cer"""; Tasks: trustcert; StatusMsg: "Trusting the CorrMedia certificate..."; Flags: runhidden
-Filename: "{sys}\certutil.exe"; Parameters: "-user -addstore TrustedPublisher ""{app}\corrcut-codesign.cer"""; Tasks: trustcert; Flags: runhidden
 Filename: "{app}\python\pythonw.exe"; Parameters: "-m corrcut"; Description: "Launch CorrCUT"; Flags: nowait postinstall skipifsilent

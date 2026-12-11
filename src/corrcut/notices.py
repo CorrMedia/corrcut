@@ -24,7 +24,7 @@ def app_version() -> str:
     try:
         return version("corrcut")
     except PackageNotFoundError:
-        return "0.1.3"
+        return "0.1.4"
 
 
 def third_party_notices_path() -> Path:

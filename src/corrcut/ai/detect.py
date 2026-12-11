@@ -42,6 +42,27 @@ def _padding_seconds(
     return Fraction(pre_ms, 1000), Fraction(post_ms, 1000)
 
 
+# Interpolated subtitle tokens meet exactly. A small gap means the next cue.
+_CUE_ABUT_SLOP = Fraction(1, 1000)
+
+
+def _tokens_abut(left: TranscriptWord, right: TranscriptWord) -> bool:
+    if left.segment_text != right.segment_text:
+        return False
+    return abs(left.end.seconds - right.start.seconds) <= _CUE_ABUT_SLOP
+
+
+def _subtitle_cue_range(words: list[TranscriptWord], mute_start: int, mute_end: int) -> TimeRange:
+    """Cue bounds for a subtitle hit. Word times inside the cue are not real."""
+    start_i = mute_start
+    end_i = mute_end
+    while start_i > 0 and _tokens_abut(words[start_i - 1], words[start_i]):
+        start_i -= 1
+    while end_i + 1 < len(words) and _tokens_abut(words[end_i], words[end_i + 1]):
+        end_i += 1
+    return TimeRange(start=words[start_i].start, end=words[end_i].end)
+
+
 def _phrase_context(words: list[TranscriptWord], start: int, end: int, *, radius: int = 2) -> str:
     lo = max(0, start - radius)
     hi = min(len(words), end + radius + 1)
@@ -208,6 +229,10 @@ def _suggestion_from_span(
         end = max_end
 
     confidence = min(1.0, max(0.0, text_prob * strength))
+    if timing_source == "subtitle":
+        evidence = _subtitle_cue_range(words, mute_start, mute_end)
+    else:
+        evidence = TimeRange(start=words[mute_start].start, end=words[mute_end].end)
     return AiSuggestion.create(
         stream_index=stream_index,
         time_range=TimeRange(start=start, end=end),
@@ -219,7 +244,30 @@ def _suggestion_from_span(
         alignment_quality="low" if low_alignment else "good",
         category=category,
         detection_source=detection_source,
+        evidence_range=evidence,
     )
+
+
+_LANGUAGE_SOURCES = frozenset(
+    {
+        DetectionSource.WHISPER.value,
+        DetectionSource.SUBTITLE.value,
+        DetectionSource.BOTH.value,
+    }
+)
+
+
+def _collapsed_source(keep: AiSuggestion, drop: AiSuggestion) -> str:
+    """Keep a cross-source mark when two overlapping copies collapse to one."""
+    labels = {keep.detection_source, drop.detection_source}
+    if not labels <= _LANGUAGE_SOURCES:
+        return keep.detection_source
+    if DetectionSource.BOTH.value in labels or labels == {
+        DetectionSource.WHISPER.value,
+        DetectionSource.SUBTITLE.value,
+    }:
+        return DetectionSource.BOTH.value
+    return keep.detection_source
 
 
 def merge_overlapping_suggestions(suggestions: list[AiSuggestion]) -> list[AiSuggestion]:
@@ -241,7 +289,10 @@ def merge_overlapping_suggestions(suggestions: list[AiSuggestion]) -> list[AiSug
             and suggestion.time_range.start.seconds <= prev.time_range.end.seconds
         ):
             if suggestion.confidence > prev.confidence:
+                suggestion.detection_source = _collapsed_source(suggestion, prev)
                 merged[-1] = suggestion
+            else:
+                prev.detection_source = _collapsed_source(prev, suggestion)
             continue
         merged.append(suggestion)
     return merged

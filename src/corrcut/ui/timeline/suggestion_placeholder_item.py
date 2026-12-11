@@ -14,8 +14,9 @@ from PySide6.QtWidgets import (
 )
 
 from corrcut.ai.normalize import strip_display_punctuation
-from corrcut.domain.ai_suggestion import AiSuggestion
+from corrcut.domain.ai_suggestion import AiSuggestion, DetectionSource
 from corrcut.domain.corr_categories import censored_profanity_text
+from corrcut.domain.operation import OperationType, is_audio_operation
 from corrcut.ui.timeline.region_geometry import MIN_REGION_DURATION_S
 from corrcut.ui.timeline.region_stack import StackSlice
 from corrcut.ui.timeline.timeline_lanes import TimelineLane, lane_rect
@@ -23,8 +24,35 @@ from corrcut.ui.timeline.timeline_lanes import TimelineLane, lane_rect
 _HEADER_HEIGHT = 16.0
 
 
+_PICTURE_LABELS = {
+    "cover": "Cover",
+    "blur": "Blur",
+    "pixelate": "Pixelate",
+}
+
+
+def suggestion_effect_type(suggestion: AiSuggestion) -> OperationType:
+    """Lane and accept action for this suggestion."""
+    if suggestion.detection_source != DetectionSource.PICTURE.value:
+        return OperationType.MUTE
+    if suggestion.category == "gore":
+        return OperationType.SKIP
+    action = suggestion.picture_action
+    if action == "blur":
+        return OperationType.BLUR
+    if action == "pixelate":
+        return OperationType.PIXELATE
+    return OperationType.COVER
+
+
 def suggestion_edit_label(suggestion: AiSuggestion) -> str:
-    """Title for the mute accepting this suggestion would create."""
+    """Title for the edit accepting this suggestion would create."""
+    if suggestion.detection_source == DetectionSource.PICTURE.value:
+        if suggestion.category == "gore":
+            return "Skip · Gore"
+        action = _PICTURE_LABELS.get(suggestion.picture_action, "Cover")
+        name = suggestion.matched_word.strip() or "Nudity"
+        return f"{action} · {name}"
     word = suggestion.matched_word.strip() or suggestion.matched_term.strip()
     if word:
         word = strip_display_punctuation(word) or word
@@ -56,10 +84,12 @@ class SuggestionPlaceholderItem(QGraphicsRectItem):
         scroll_x: float,
         duration_s: float,
         label: str = "Mute",
+        effect_type: OperationType = OperationType.MUTE,
     ) -> None:
         super().__init__()
         self.suggestion_id = suggestion_id
         self._label = label
+        self._effect_type = effect_type
         self._pps = pixels_per_second
         self._track_height = track_height
         self._scroll_x = scroll_x
@@ -76,6 +106,15 @@ class SuggestionPlaceholderItem(QGraphicsRectItem):
 
     def label(self) -> str:
         return self._label
+
+    def effect_type(self) -> OperationType:
+        return self._effect_type
+
+    def set_effect_type(self, effect_type: OperationType) -> None:
+        if effect_type == self._effect_type:
+            return
+        self._effect_type = effect_type
+        self._update_geometry()
 
     def start_seconds(self) -> float:
         return self._start_s
@@ -149,8 +188,13 @@ class SuggestionPlaceholderItem(QGraphicsRectItem):
     def _update_geometry(self) -> None:
         new_rect = self._stacked_rect()
         if new_rect is None:
+            lane = (
+                TimelineLane.AUDIO
+                if is_audio_operation(self._effect_type)
+                else TimelineLane.VIDEO
+            )
             new_rect = lane_rect(
-                TimelineLane.AUDIO,
+                lane,
                 self._start_s,
                 self._end_s,
                 self._pps,

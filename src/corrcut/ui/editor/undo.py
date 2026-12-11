@@ -141,8 +141,11 @@ class EditorUndoMixin:
     def _undo_remove_operation(self, op_id: str) -> None:
         if self._project is None:
             return
+        was_showing = self._region_controls_bound_to(op_id)
         self._project.operations = [o for o in self._project.operations if o.id != op_id]
         self._refresh_operations_panel()
+        if was_showing:
+            self._dismiss_region_controls()
         self._sync_region_clipboard_actions()
 
     def _reselect_operation(self, op_id: str) -> None:

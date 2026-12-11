@@ -22,6 +22,11 @@ from corrcut.engine.toolchain import resolve_executable
 
 logger = logging.getLogger(__name__)
 
+# Copying a subtitle track reads the whole file. Generate Suggestions often
+# does that while scene detection is reading the same disk, so a short cap
+# aborts a feature-length remux. Audio extract already allows two hours.
+_SUBTITLE_COPY_TIMEOUT_S = 7200
+
 _TEXT_SUBTITLE_CODECS = frozenset(
     {
         "subrip",
@@ -236,19 +241,41 @@ def select_bitmap_subtitle_stream_index(
     return _best_bitmap_stream_index(bitmap_streams)
 
 
+def _run_captured(
+    cmd: list[str],
+    *,
+    timeout: int,
+    action: str,
+) -> subprocess.CompletedProcess[str]:
+    """Run a bundled tool. stdin is closed so ffmpeg cannot wait on a console."""
+    try:
+        return subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            **no_window_kwargs(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{action} timed out after {timeout} seconds") from exc
+
+
 def extract_subtitle_srt(
     source_path: Path,
     stream_index: int,
     output_srt: Path,
     *,
     ffmpeg: str | None = None,
-    timeout: int = 600,
+    timeout: int = _SUBTITLE_COPY_TIMEOUT_S,
     cancel_event: threading.Event | None = None,
 ) -> None:
     exe = resolve_executable("ffmpeg") if ffmpeg is None else ffmpeg
     cmd = [
         exe,
         "-hide_banner",
+        "-nostdin",
         "-y",
         "-i",
         str(source_path.resolve()),
@@ -260,7 +287,10 @@ def extract_subtitle_srt(
         "srt",
         str(output_srt.resolve()),
     ]
-    result = run_process(cmd, cancel_event=cancel_event, timeout_s=timeout)
+    try:
+        result = run_process(cmd, cancel_event=cancel_event, timeout_s=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Subtitle extract timed out after {timeout} seconds") from exc
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "ffmpeg subtitle extract failed").strip()
         raise RuntimeError(detail)
@@ -274,13 +304,14 @@ def extract_subtitle_sup(
     output_sup: Path,
     *,
     ffmpeg: str | None = None,
-    timeout: int = 600,
+    timeout: int = _SUBTITLE_COPY_TIMEOUT_S,
 ) -> None:
     """Extract a PGS subtitle stream to a standalone .sup file."""
     exe = resolve_executable("ffmpeg") if ffmpeg is None else ffmpeg
     cmd = [
         exe,
         "-hide_banner",
+        "-nostdin",
         "-y",
         "-i",
         str(source_path.resolve()),
@@ -292,14 +323,7 @@ def extract_subtitle_sup(
         "sup",
         str(output_sup.resolve()),
     ]
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-        **no_window_kwargs(),
-    )
+    result = _run_captured(cmd, timeout=timeout, action="PGS subtitle extract")
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "ffmpeg PGS extract failed").strip()
         raise RuntimeError(detail)
@@ -350,7 +374,7 @@ def extract_subtitle_vobsub(
     subtitle_streams: list[dict[str, Any]] | None = None,
     ffmpeg: str | None = None,
     mkvmerge: str | None = None,
-    timeout: int = 600,
+    timeout: int = _SUBTITLE_COPY_TIMEOUT_S,
 ) -> tuple[Path, Path]:
     """
     Extract a DVD (VobSub) subtitle stream to a matching .idx/.sub pair.
@@ -381,14 +405,7 @@ def extract_subtitle_vobsub(
             str(extract_source),
             f"{track_id}:{output_base}",
         ]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-            **no_window_kwargs(),
-        )
+        result = _run_captured(cmd, timeout=timeout, action="VobSub subtitle extract")
         if result.returncode != 0:
             detail = (
                 result.stderr or result.stdout or "mkvextract subtitle extract failed"
@@ -410,6 +427,7 @@ def extract_subtitle_vobsub(
         cmd = [
             exe,
             "-hide_banner",
+            "-nostdin",
             "-y",
             "-i",
             str(source_path),
@@ -419,14 +437,7 @@ def extract_subtitle_vobsub(
             "copy",
             str(remuxed),
         ]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-            **no_window_kwargs(),
-        )
+        result = _run_captured(cmd, timeout=timeout, action="VobSub subtitle remux")
         if result.returncode != 0 or not remuxed.is_file():
             detail = (result.stderr or result.stdout or "ffmpeg subtitle remux failed").strip()
             raise RuntimeError(detail)
@@ -443,7 +454,7 @@ def words_from_project_cues(
     for row in cues:
         start_raw = row.get("start")
         end_raw = row.get("end")
-        text = str(row.get("text", "")).strip()
+        text = str(row.get("edited_text") or row.get("text") or "").strip()
         if not text or not isinstance(start_raw, dict) or not isinstance(end_raw, dict):
             continue
         start = TimePoint.from_json(start_raw)
@@ -456,6 +467,51 @@ def words_from_project_cues(
             )
         )
     return words_from_cues(parsed, sample_rate=sample_rate)
+
+
+def subtitle_cues_for_detection(project: object) -> list[dict[str, Any]] | None:
+    """Cues Generate Suggestions should match before it OCRs a bitmap track.
+
+    A text track is extracted from the file. Saved OCR cues are still returned
+    so a failed extract can fall back to them, and so bitmap media that was
+    already decoded is not OCR'd again. Bitmap-only media with no saved OCR
+    cues returns None so detection decodes that track. Whisper cues are used
+    only when the file has neither a text track nor an OCR-capable bitmap track.
+    """
+    from corrcut.domain.project import Project
+    from corrcut.domain.subtitle_cue import SubtitleSource
+    from corrcut.engine.subtitles.cue_sets import cues_for_source
+
+    if not isinstance(project, Project) or project.source is None:
+        return None
+    raw_streams = (project.source.probe or {}).get("subtitle_streams")
+    streams: list[dict[str, Any]] = []
+    if isinstance(raw_streams, list):
+        streams = [stream for stream in raw_streams if isinstance(stream, dict)]
+    track = project.selected_track()
+    audio_language = track.language if track is not None else None
+    text_index = select_subtitle_stream_index(
+        streams,
+        preferred_index=project.subtitle_settings.stream_index,
+        audio_language=audio_language,
+    )
+    ocr_cues = cues_for_source(project, SubtitleSource.OCR)
+    if text_index is not None:
+        return [cue.to_json() for cue in ocr_cues] if ocr_cues else None
+    if ocr_cues:
+        return [cue.to_json() for cue in ocr_cues]
+    if (
+        select_bitmap_subtitle_stream_index(
+            streams,
+            preferred_index=project.subtitle_settings.bitmap_stream_index,
+            audio_language=audio_language,
+        )
+        is not None
+    ):
+        return None
+    if project.subtitle_cues:
+        return [cue.to_json() for cue in project.subtitle_cues]
+    return None
 
 
 def load_subtitle_words(
@@ -471,22 +527,31 @@ def load_subtitle_words(
     """
     Extract and tokenize a text subtitle track.
 
-    When no embedded text track exists, falls back to ``project_cues`` (e.g. OCR).
+    When no embedded text track exists, or that track cannot be read, falls back
+    to ``project_cues`` (saved OCR or Whisper cues). Bitmap OCR itself is handled
+    by detection before this is called.
 
     Returns (words, stream_index). Empty words and None index when unavailable.
     """
     emit = log.info if log is not None else logger.info
+
+    def from_project_cues() -> list[TranscriptWord]:
+        if not project_cues:
+            return []
+        words = words_from_project_cues(project_cues, sample_rate=sample_rate)
+        if words:
+            emit(f"Loaded {len(words)} word(s) from project subtitle cues (OCR/Whisper)")
+        return words
+
     stream_index = select_subtitle_stream_index(
         subtitle_streams,
         preferred_index=preferred_stream_index,
         audio_language=audio_language,
     )
     if stream_index is None:
-        if project_cues:
-            words = words_from_project_cues(project_cues, sample_rate=sample_rate)
-            if words:
-                emit(f"Loaded {len(words)} word(s) from project subtitle cues (OCR/Whisper)")
-                return words, None
+        words = from_project_cues()
+        if words:
+            return words, None
         emit("No text subtitle track available for detection")
         return [], None
 
@@ -496,16 +561,19 @@ def load_subtitle_words(
             extract_subtitle_srt(source_path, stream_index, srt_path)
         except OSError as exc:
             emit(f"Subtitle extract failed: {exc}")
-            return [], None
+            words = from_project_cues()
+            return (words, None) if words else ([], None)
         except RuntimeError as exc:
             emit(f"Subtitle extract failed: {exc}")
-            return [], None
+            words = from_project_cues()
+            return (words, None) if words else ([], None)
 
         content = srt_path.read_text(encoding="utf-8", errors="replace")
     cues = parse_srt(content)
     if not cues:
         emit(f"Subtitle stream #{stream_index} produced no parseable cues")
-        return [], stream_index
+        words = from_project_cues()
+        return (words, None) if words else ([], stream_index)
 
     words = words_from_cues(cues, sample_rate=sample_rate)
     emit(f"Loaded {len(words)} word(s) from subtitle stream #{stream_index}")

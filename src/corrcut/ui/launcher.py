@@ -43,7 +43,7 @@ class ApplicationShell:
     def _start_new_project(self) -> None:
         self._show_editor()
         assert self._editor is not None
-        self._editor.start_new_project(prompt_open_media=True)
+        self._editor.start_new_project()
 
     def _open_project_from_dialog(self) -> None:
         path = self._welcome.pick_project_file()

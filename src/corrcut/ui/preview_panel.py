@@ -80,7 +80,7 @@ from corrcut.ui.transport_controls import (
     seek_start_icon,
     volume_icon,
 )
-from corrcut.ui.video_region_overlay import VideoRegionOverlay
+from corrcut.ui.video_region_overlay import VideoRegionOverlay, hide_native_tool_window
 
 # Hold lavfi graph swaps during a drag so mpv is not reconfigured on every move.
 LAVFI_DRAG_DEBOUNCE_MS = 80
@@ -1260,14 +1260,9 @@ class PreviewPanel(QWidget):
         while self._video_layout_slot.count():
             item = self._video_layout_slot.takeAt(0)
             if item.widget() is not None:
-                old = item.widget()
-                # Force deterministic teardown of previous libmpv instance before creating another.
-                if hasattr(old, "backend"):
-                    with contextlib.suppress(Exception):
-                        old.backend.shutdown()  # type: ignore[attr-defined]
-                with contextlib.suppress(Exception):
-                    old.close()
-                old.deleteLater()
+                # Retire before the next embed is created so a show during
+                # reparent cannot start a second vo window.
+                self._discard_video_widget(item.widget())
 
         if is_mpv_available():
             self._mpv_widget = MpvEmbedWidget(self)
@@ -1516,13 +1511,25 @@ class PreviewPanel(QWidget):
         elif self._backend is not None:
             self._backend.shutdown()
 
+    def _discard_video_widget(self, widget: QWidget) -> None:
+        """Detach a video widget without leaving a native drop target behind."""
+        embed = _mpv_embed_widget(widget)
+        if embed is not None:
+            embed.retire()
+        else:
+            if hasattr(widget, "backend"):
+                with contextlib.suppress(Exception):
+                    widget.backend.shutdown()  # type: ignore[attr-defined]
+            widget.hide()
+        widget.setParent(None)
+        widget.deleteLater()
+
     def _remove_video_widget(self) -> None:
         while self._video_layout_slot.count():
             item = self._video_layout_slot.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
+                self._discard_video_widget(widget)
         self._backend = None
 
     def reset_to_idle(self) -> None:
@@ -1537,7 +1544,7 @@ class PreviewPanel(QWidget):
         self.exit_fullscreen()
         self.cancel_pending_work()
         self._reset_subtitle_overlay_cache()
-        self._subtitle_overlay.hide()
+        hide_native_tool_window(self._subtitle_overlay)
         self.clear_video_region()
         self._project = None
         self._refresh_skip_ranges()
@@ -1632,11 +1639,18 @@ class PreviewPanel(QWidget):
 
     def restore_after_modal_dialog(self) -> None:
         if sys.platform == "win32":
-            if is_mpv_available() and _mpv_embed_widget(self._mpv_widget) is None:
+            # Remounting with nothing to play creates an mpv window, then hides
+            # it. That window keeps a drop target over the empty preview.
+            if (
+                self._media_path is not None
+                and is_mpv_available()
+                and _mpv_embed_widget(self._mpv_widget) is None
+            ):
                 self._remove_video_widget()
                 self._mount_video_widget()
                 self._reload_media_with_filters()
             self._video_host.show()
+            self._sync_preview_guidance()
             return
         embed = _mpv_embed_widget(self._mpv_widget)
         self._mpv_widget.setVisible(True)

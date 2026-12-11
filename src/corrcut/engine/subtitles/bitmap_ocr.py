@@ -333,7 +333,10 @@ def convert_bitmap_stream_to_cues(
 
     Returns (cues, stream_index). Raises RuntimeError when OCR is unavailable or fails.
     """
+    from corrcut.ai.job_log import quiet_bitmap_ocr_logs
     from corrcut.engine.jobs.cancel import check_cancelled  # noqa: PLC0415
+
+    quiet_bitmap_ocr_logs()
     from corrcut.engine.subtitles.paddle_ocr_engine import paddle_unavailable_reason
 
     stream_index = select_bitmap_subtitle_stream_index(

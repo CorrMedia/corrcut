@@ -51,6 +51,7 @@ from corrcut.ui.preview_panel import PreviewPanel
 from corrcut.ui.stream_inspector import StreamInspector
 from corrcut.ui.subtitles_panel import SubtitlesPanel
 from corrcut.ui.suggestions_panel import SuggestionsPanel
+from corrcut.ui.task_list import BackgroundTaskList
 from corrcut.ui.timeline.timecode import format_timecode
 from corrcut.ui.timeline.timeline_mode import TimelineMode, tool_status_text
 from corrcut.ui.timeline.timeline_panel import TimelinePanel
@@ -183,6 +184,7 @@ class EditorWindow(
         self._ops_dock = self._make_dock("Operations", "OperationsDock", self._operations_panel)
 
         self._suggestions_panel = SuggestionsPanel()
+        self._suggestions_panel.set_picture_cache_clear(self._clear_picture_scan_cache)
         self._suggestions_dock = self._make_dock(
             "AI Suggestions", "SuggestionsDock", self._suggestions_panel
         )
@@ -195,6 +197,8 @@ class EditorWindow(
         self._init_flag_shortcuts()
         self._status = QStatusBar()
         self.setStatusBar(self._status)
+        self._task_list = BackgroundTaskList(self._status)
+        self._status.addPermanentWidget(self._task_list)
         self._background_cancel_btn = QPushButton("Cancel")
         self._background_cancel_btn.setObjectName("backgroundJobCancel")
         self._background_cancel_btn.setToolTip("Cancel background jobs")
@@ -214,6 +218,17 @@ class EditorWindow(
         self._status.addPermanentWidget(self._duration_label)
         self._status.addPermanentWidget(self._tool_status)
         self._timeline_panel.tool_label_changed.connect(self._tool_status.setText)
+        for runner in (
+            self._job_runner,
+            self._ai_job_runner,
+            self._subtitle_job_runner,
+            self._subtitle_extract_job_runner,
+            self._media_open_job_runner,
+            self._waveform_job_runner,
+            self._filmstrip_job_runner,
+            self._scene_cut_job_runner,
+        ):
+            self._task_list.watch(runner)
 
         self._wire_signals()
         self._timeline.set_timeline_mode(TimelineMode.SELECT)
@@ -406,7 +421,11 @@ class EditorWindow(
         )
 
         self._suggestions_panel.generate_requested.connect(self._generate_suggestions)
+        self._suggestions_panel.picture_scan_requested.connect(self._scan_picture)
         self._suggestions_panel.seek_requested.connect(self._on_suggestion_seek)
+        self._suggestions_panel.focus_requested.connect(self._on_suggestion_focus)
+        self._timeline.suggestion_selected.connect(self._on_timeline_suggestion_selected)
+        self._timeline.suggestion_deselected.connect(self._on_suggestion_deselected)
         self._suggestions_panel.accept_requested.connect(self._accept_suggestion)
         self._suggestions_panel.reject_requested.connect(self._reject_suggestion)
         self._timeline.suggestion_accept_requested.connect(self._accept_suggestion)
@@ -691,6 +710,11 @@ class EditorWindow(
                 parent = parent.parentWidget()
             return False
         if isinstance(watched, QWindow):
+            handle = watched.winId()
+            if handle:
+                widget = QWidget.find(int(handle))
+                if isinstance(widget, QWidget):
+                    return self._drop_target_in_editor(widget)
             top = self.windowHandle()
             window: QWindow | None = watched
             while window is not None:

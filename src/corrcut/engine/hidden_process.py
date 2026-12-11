@@ -15,6 +15,26 @@ def no_window_kwargs(*, extra_creationflags: int = 0) -> dict[str, int]:
     return {"creationflags": subprocess.CREATE_NO_WINDOW | int(extra_creationflags)}
 
 
+def above_normal_kwargs() -> dict[str, int]:
+    """Run a picture-scan process above normal. Scene-cut ffmpeg stays idle."""
+    if sys.platform != "win32":
+        return {}
+    return no_window_kwargs(extra_creationflags=subprocess.ABOVE_NORMAL_PRIORITY_CLASS)
+
+
+def raise_above_normal(proc: subprocess.Popen[str]) -> None:
+    """On Unix, nice the process above normal. Windows uses ``above_normal_kwargs``."""
+    if sys.platform == "win32" or proc.pid is None:
+        return
+    try:
+        import os
+
+        # Nice range is typically -20..19; negative is above normal.
+        os.setpriority(os.PRIO_PROCESS, proc.pid, -5)
+    except (AttributeError, OSError, PermissionError):
+        return
+
+
 def install_hidden_subprocess() -> None:
     """Hide every later ``subprocess`` console on Windows, including library spawns.
 

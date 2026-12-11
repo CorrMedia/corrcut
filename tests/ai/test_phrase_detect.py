@@ -1,5 +1,7 @@
 """Phrase-level and language-aware lexicon detection."""
 
+from fractions import Fraction
+
 from corrcut.ai.detect import detect_suggestions
 from corrcut.ai.lexicon import ProfanityLexicon
 from corrcut.ai.normalize import normalize_token
@@ -37,6 +39,49 @@ def test_exception_uses_token_sequence() -> None:
     norms = [normalize_token(w) for w in ["he", "hit", "the", "golf", "balls"]]
     idx = norms.index("balls")
     assert lex.match("balls", word_norms=norms, word_index=idx) is None
+
+
+def _cue_word(text: str, start: int, end: int, segment: str) -> TranscriptWord:
+    return TranscriptWord(
+        text=text,
+        start=TimePoint(Fraction(start)),
+        end=TimePoint(Fraction(end)),
+        probability=0.9,
+        segment_text=segment,
+    )
+
+
+def test_subtitle_evidence_is_the_whole_cue() -> None:
+    segment = "you little shit"
+    words = [
+        _cue_word("you", 10, 11, segment),
+        _cue_word("little", 11, 12, segment),
+        _cue_word("shit", 12, 13, segment),
+    ]
+    hits = detect_suggestions(
+        words,
+        stream_index=0,
+        settings=DetectionSettings(),
+        timing_source="subtitle",
+    )
+    assert len(hits) == 1
+    assert hits[0].evidence_range is not None
+    assert hits[0].evidence_range.start.seconds == Fraction(10)
+    assert hits[0].evidence_range.end.seconds == Fraction(13)
+
+
+def test_audio_evidence_is_the_spoken_span() -> None:
+    segment = "you little shit"
+    words = [
+        _cue_word("you", 10, 11, segment),
+        _cue_word("little", 11, 12, segment),
+        _cue_word("shit", 12, 13, segment),
+    ]
+    hits = detect_suggestions(words, stream_index=0, settings=DetectionSettings())
+    assert len(hits) == 1
+    assert hits[0].evidence_range is not None
+    assert hits[0].evidence_range.start.seconds == Fraction(12)
+    assert hits[0].evidence_range.end.seconds == Fraction(13)
 
 
 def test_phrase_fuck_you_mutes_both_when_filter_constituents_true() -> None:

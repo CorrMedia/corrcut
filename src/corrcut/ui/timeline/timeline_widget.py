@@ -30,6 +30,7 @@ from corrcut.ui.timeline.region_stack import StackRegion, layout_region_stacks
 from corrcut.ui.timeline.suggestion_placeholder_item import (
     SuggestionPlaceholderItem,
     suggestion_edit_label,
+    suggestion_effect_type,
 )
 from corrcut.ui.timeline.time_ruler_item import TimeRulerItem
 from corrcut.ui.timeline.timeline_lanes import (
@@ -178,6 +179,8 @@ class TimelineWidget(QGraphicsView):
     flag_delete_requested = Signal(str)
     suggestion_accept_requested = Signal(str)
     suggestion_reject_requested = Signal(str)
+    suggestion_selected = Signal(str)
+    suggestion_deselected = Signal()
     flag_context_menu_requested = Signal(str, object)
     operation_context_menu_requested = Signal(str, object)
     # Empty timeline: duration was resized to the visible width.
@@ -1097,12 +1100,14 @@ class TimelineWidget(QGraphicsView):
         self.clear_flag_selection()
         for item in self._suggestion_placeholders.values():
             item.setSelected(item.suggestion_id == suggestion_id)
+        self.suggestion_selected.emit(suggestion_id)
 
     def clear_suggestion_selection(self) -> bool:
         if self.selected_suggestion_id() is None:
             return False
         for item in self._suggestion_placeholders.values():
             item.setSelected(False)
+        self.suggestion_deselected.emit()
         return True
 
     def clear_flag_selection(self) -> bool:
@@ -1295,7 +1300,7 @@ class TimelineWidget(QGraphicsView):
             stacked.append(
                 StackRegion(
                     item.suggestion_id,
-                    OperationType.MUTE,
+                    item.effect_type(),
                     item.start_seconds(),
                     item.end_seconds(),
                     len(stacked),
@@ -1310,6 +1315,10 @@ class TimelineWidget(QGraphicsView):
 
     def sync_suggestions(self, suggestions: list[AiSuggestion]) -> None:
         current_ids = {s.id for s in suggestions}
+        selected_id = self.selected_suggestion_id()
+        if selected_id is not None and selected_id not in current_ids:
+            # Dropping the selected placeholder must clear its frame outline.
+            self.clear_suggestion_selection()
         for suggestion_id in list(self._suggestion_placeholders.keys()):
             if suggestion_id not in current_ids:
                 item = self._suggestion_placeholders.pop(suggestion_id)
@@ -1319,10 +1328,12 @@ class TimelineWidget(QGraphicsView):
             start_s = float(suggestion.time_range.start.seconds)
             end_s = float(suggestion.time_range.end.seconds)
             label = suggestion_edit_label(suggestion)
+            effect = suggestion_effect_type(suggestion)
             if suggestion.id in self._suggestion_placeholders:
                 item = self._suggestion_placeholders[suggestion.id]
                 item.set_time_range(start_s, end_s)
                 item.set_label(label)
+                item.set_effect_type(effect)
             else:
                 item = SuggestionPlaceholderItem(
                     suggestion.id,
@@ -1333,6 +1344,7 @@ class TimelineWidget(QGraphicsView):
                     self._scroll_x,
                     self._duration,
                     label=label,
+                    effect_type=effect,
                 )
                 self._scene.addItem(item)
                 self._suggestion_placeholders[suggestion.id] = item
